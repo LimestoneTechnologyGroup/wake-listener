@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.9.1"
+$Version = "6.10.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -224,6 +224,16 @@ function Get-StopStep([string]$state, [double]$seconds, [bool]$open, [bool]$ours
   return "none"
 }
 
+# The floating button's form: "full"; "mini" when hidden while a call is on (a small chip stays, the way back, with
+# the microphone button); "hidden" when hidden and nothing is running (the tray icon brings it back).
+function Get-PillView([bool]$hidden, [bool]$callOn) {
+  if (-not $hidden) { return "full" } elseif ($callOn) { return "mini" } else { return "hidden" }
+}
+# The microphone the button muted: unmuted as soon as the call is over (never left muted after Smokey).
+function Get-MicStep([bool]$muted, [bool]$callOn) {
+  if ($muted -and -not $callOn) { return "unmute" } else { return "none" }
+}
+
 if ($Test) {
   # The window's words for updates and SmokeMonitor (no engine needed).
   $ok = $true
@@ -251,6 +261,13 @@ if ($Test) {
   $cases += ,@("stop: never closes a window it didn't open", (Get-StopStep "asked" 4.2 $true $false), "give-up")
   $cases += ,@("stop: closed after closing", (Get-StopStep "closing" 5 $false $true), "done")
   $cases += ,@("stop: still there after closing", (Get-StopStep "closing" 9.5 $true $true), "give-up")
+  $cases += ,@("button: shown", (Get-PillView $false $false), "full")
+  $cases += ,@("button: shown on a call", (Get-PillView $false $true), "full")
+  $cases += ,@("button: hidden, nothing running", (Get-PillView $true $false), "hidden")
+  $cases += ,@("button: hidden on a call keeps a way back", (Get-PillView $true $true), "mini")
+  $cases += ,@("mic: muted on a call stays muted", (Get-MicStep $true $true), "none")
+  $cases += ,@("mic: call over, unmute", (Get-MicStep $true $false), "unmute")
+  $cases += ,@("mic: not muted, nothing to do", (Get-MicStep $false $false), "none")
   foreach ($c in $cases) {
     $good = $c[1] -ceq $c[2]
     "{0,-8} {1}{2}" -f $(if ($good) { "ok" } else { "WRONG" }), $c[0], $(if ($good) { "" } else { "`n         got:      " + $c[1] + "`n         expected: " + $c[2] })
@@ -550,6 +567,32 @@ function Idle([int]$ms) { $until = (Get-Date).AddMilliseconds($ms); while ((Get-
 
 Add-Type -Path (Join-Path $PSScriptRoot "WakeUi.cs") -ReferencedAssemblies System.Windows.Forms, System.Drawing
 
+# Mute (the microphone button on Floating Smokey during a call): mutes the PC's microphones the way Windows' own
+# mute does, so Smokey's page gets silence straight away and the call carries on. Only microphones that weren't muted
+# already are muted, and exactly those are unmuted: on the button again, when the call ends, on Quit, or (if the
+# listener stopped mid-call) the next time it starts.
+$script:muted = $false; $script:mutedMics = @()
+function Unmute-Mics([string]$said) {
+  try { [void][WakeUi.Mic]::Unmute([string[]]@($script:mutedMics)) } catch { }
+  $script:muted = $false; $script:mutedMics = @(); Set-Setting "muted-mics" ""
+  if ($said) { Say $said Cyan }
+}
+function Switch-Mute {
+  if ($script:muted) { Unmute-Mics "Microphone unmuted: Smokey can hear you again."; Update-Pill; return }
+  if (-not $script:assistantOpen) { return }
+  $why = ""
+  try { $ids = @([WakeUi.Mic]::MuteAll()) } catch { $ids = @(); $why = Why $_ }
+  if ($ids.Count -gt 0) {
+    $script:muted = $true; $script:mutedMics = $ids
+    Set-Setting "muted-mics" ($ids -join "|")
+    Say "Microphone muted: Smokey can't hear you, and the call goes on. Click the microphone again to unmute." Cyan
+  } elseif ($why) { Say ("Couldn't mute the microphone: " + $why) Yellow }
+  else { Say "Couldn't mute the microphone: Windows has none to mute (it may be muted already)." Yellow }
+  Update-Pill
+}
+$left = Get-Setting "muted-mics"
+if ($left) { $script:mutedMics = @($left.Split("|") | Where-Object { $_ }); Unmute-Mics "Unmuted the microphone the last call left muted." }
+
 # The activity window: what the listener is doing. Hidden until you double-click
 # the floating button (or choose it from the menu); closing it only hides it.
 $script:activity = New-Object WakeUi.Activity("Wake listener " + $Version)
@@ -558,7 +601,8 @@ $script:activity = New-Object WakeUi.Activity("Wake listener " + $Version)
 # Floating Smokey (WakeUi.cs): always on top. It shows whether Smokey is
 # listening, and Start or Stop: Start opens the assistant, Stop ends the
 # conversation the way End discussion does (so it's saved). Click it to bring
-# the assistant to the front; double-click it for the activity window; drag it
+# the assistant to the front; the microphone button (during a call) mutes you; the x hides it;
+# double-click it for the activity window; drag it
 # anywhere (it's remembered); right-click for the menu. Under it, what you
 # chose from "Show on the button": to-dos due today, Kitchen orders, the next
 # meeting, the last talk with Smokey (read from Project Check-in with your key).
@@ -572,6 +616,7 @@ $pill = New-Object WakeUi.Pill
 $pill.Expanded = ((Get-Setting "expanded") -eq "1")
 $script:pillShapes = @{ listening = "circle"; open = "oncall"; connecting = "ring"; paused = "pause"; setup = "ring"; problem = "warning"; updating = "updating" }
 $script:pillColors.updating = $script:pillColors.setup
+$script:pillShapes.muted = "muted"; $script:pillColors.muted = $script:pillColors.setup
 $pill.Version = $Version
 $pill.Display("Starting", $script:pillColors.setup, "", "", -1, "", "ring")
 $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -771,8 +816,10 @@ function Get-GlanceDetails {
 
 # Puts the current state on the button.
 function Update-Pill {
+  if ((Get-MicStep $script:muted ([bool]$script:assistantOpen)) -eq "unmute") { Unmute-Mics "The call ended: microphone unmuted." }
   $state, $word = if ($script:updateState -eq "updating") { "updating", ("Updating to " + $script:update.Version + "...") }
     elseif ($script:stopState) { "connecting", "Stopping..." }
+    elseif ($script:assistantOpen -and $script:muted) { "muted", "Muted" }
     elseif ($script:setupNeeded) { "setup", "Setting up" }
     elseif ($script:assistantOpen -and $script:onCall) { "open", "On a call" }
     elseif ($script:assistantOpen) { "connecting", "Connecting" }
@@ -791,6 +838,13 @@ function Update-Pill {
   if (-not $note[0] -and $alerts) { $note = @($alerts.Notice, $alerts.Kind) }
   $details = Get-GlanceDetails
   if ($alerts) { $details = $details + "`n" + ($alerts.Lines -join "`n") }
+  # Shown, the small chip (hidden during a call), or hidden.
+  $view = Get-PillView $script:pillHidden ([bool]$script:assistantOpen)
+  if ($view -eq "hidden") { if ($pill.Visible) { $pill.Hide() } }
+  else {
+    $pill.SetCall([bool]$script:assistantOpen, [bool]$script:muted, ($view -eq "mini"))
+    if (-not $pill.Visible) { $pill.Show(); $pill.Render() }
+  }
   if ($pill.Visible) { $pill.SetNotice($note[0], $note[1]); $pill.Display($word, $script:pillColors[$state], (Get-GlanceLine), $action, $lvl, $details, $script:pillShapes[$state]) }
 }
 # What was done with it.
@@ -802,6 +856,9 @@ function Step-Pill {
     switch -Wildcard ($click) {
       "start" { $script:openRequested = $true }
       "stop" { $script:stopRequested = $true }
+      "mute" { Switch-Mute }
+      "hide" { Set-PillShown $false }
+      "restore" { Set-PillShown $true }
       "front" {
         if (Test-AssistantOpen) {
           $w = [WakeListenerWindows.Browser]::Find($AssistantTitle)
@@ -895,17 +952,27 @@ function Step-Stop {
     "give-up" { $script:stopState = $null; Say "Couldn't end the conversation from here: use End discussion in Smokey's window." Yellow; [void](Show-Assistant) }
   }
 }
+# Hide (the x on the button, or the menu): hidden until you bring it back from the tray icon (a click, or "Show
+# floating button"). While a call is on, a small Smokey chip stays instead (click it to show the button), so there's
+# always a way to see the call, mute or stop it.
+$script:pillHidden = $false; $script:hideTold = $false
 function Set-PillShown([bool]$show) {
+  $script:pillHidden = -not $show
   $script:pillItem.Text = if ($show) { "Hide floating button" } else { "Show floating button" }
   Set-Setting "button-shown" $(if ($show) { "yes" } else { "no" })
-  if ($show) { $pill.Show(); Update-Pill } else { $pill.Hide() }
+  if (-not $show -and -not $script:hideTold) {
+    $script:hideTold = $true
+    $script:tray.ShowBalloonTip(6000, "Smokey", "The floating button is hidden. Click the tray icon to bring it back.", [System.Windows.Forms.ToolTipIcon]::Info)
+  }
+  Update-Pill
 }
 $script:pillItem = New-Object System.Windows.Forms.MenuItem("Hide floating button")
-$script:pillItem.add_Click({ Set-PillShown (-not $pill.Visible) })
+$script:pillItem.add_Click({ Set-PillShown $script:pillHidden })
+$script:tray.add_MouseClick({ if ($_.Button -eq [System.Windows.Forms.MouseButtons]::Left -and $script:pillHidden) { Set-PillShown $true } })
 $script:tray.ContextMenu.MenuItems.Add(1, $script:pillItem) | Out-Null
 $script:tray.ContextMenu.MenuItems.Add(3, $showItem2) | Out-Null
 $script:tray.ContextMenu.MenuItems.Add(4, $hideItem) | Out-Null
-if ((Get-Setting "button-shown") -ne "no") { $pill.Show() } else { $script:pillItem.Text = "Show floating button" }
+if ((Get-Setting "button-shown") -ne "no") { $pill.Show() } else { $script:pillHidden = $true; $script:pillItem.Text = "Show floating button" }
 
 # ---- Setting up the engine (first run, or after an update) ------------------
 # A Python of our own (a virtual environment in $EngineFolder) with the engine's
@@ -1103,7 +1170,7 @@ Clear-Host
 Write-Host "Wake listener $Version" -ForegroundColor White
 Write-Host "Say `"$PhraseShown`" and your assistant opens. A neural keyword engine listens, on this PC only."
 Write-Host "Opens: $Url"
-Say "Floating Smokey shows whether he's listening. Start opens him, Stop ends the conversation; double-click it for this window, drag it anywhere, right-click for options." White
+Say "Floating Smokey shows whether he's listening. Start opens him, Stop ends the conversation, the microphone button mutes you during a call, the x hides it (click the tray icon to bring it back); double-click it for this window, drag it anywhere, right-click for options." White
 Say "Closing this window only hides it: the listener keeps running. Quit from the menu." White
 Write-Host ""
 Set-TrayText
@@ -1298,7 +1365,8 @@ while (-not $script:quit) {
   Start-Sleep -Milliseconds 100
 }
 
-# Quit from the tray: tidy up.
+# Quit from the tray: tidy up (a muted microphone is unmuted).
+if ($script:muted) { Unmute-Mics "Microphone unmuted." }
 Stop-Listening
 Stop-LinkServer
 $pill.Close(); $script:activity.Dispose()

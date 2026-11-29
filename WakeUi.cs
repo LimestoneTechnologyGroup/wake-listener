@@ -14,10 +14,12 @@ namespace WakeUi {
   /// redraws when what it shows changes. What you do with it comes out as
   /// events: "start", "stop", "front", "activity", "menu", "moved|x,y",
   /// "expanded|1" or "expanded|0" (the arrow opens and closes the larger view),
-  /// "notice" (the notice strip at the bottom was clicked: install or retry an update).
+  /// "notice" (the notice strip at the bottom was clicked: install or retry an update),
+  /// "mute" (the microphone button, shown only during a call), "hide" (the x),
+  /// "restore" (the small chip it becomes when hidden during a call was clicked).
   /// The state is a word and a shape (never colour alone): circle Sleeping,
   /// circle in a ring On a call, ring Connecting/Starting/Setting up, two bars
-  /// Paused, triangle with "!" a problem, down arrow Updating.
+  /// Paused, triangle with "!" a problem, down arrow Updating, crossed-out microphone Muted.
   /// </summary>
   public class Pill : Form {
     public readonly ConcurrentQueue<string> Clicks = new ConcurrentQueue<string>();
@@ -27,7 +29,10 @@ namespace WakeUi {
     Color dot = Color.FromArgb(251, 191, 36);
     int level = -1;
     float scale = 1f;
-    Rectangle actionBox = Rectangle.Empty, arrowBox = Rectangle.Empty, noticeBox = Rectangle.Empty;
+    Rectangle actionBox = Rectangle.Empty, arrowBox = Rectangle.Empty, noticeBox = Rectangle.Empty, micBox = Rectangle.Empty, closeBox = Rectangle.Empty;
+    bool micShown, muted, mini;
+    readonly ToolTip tip = new ToolTip { InitialDelay = 400, ShowAlways = true };
+    string tipText = "";
     string shape = "ring", notice = "", noticeKind = "";
     /// <summary>The running version, drawn small after the status word.</summary>
     public string Version = "";
@@ -71,6 +76,16 @@ namespace WakeUi {
       notice = text; noticeKind = kind;
       if (Visible) Render();
     }
+    /// <summary>During a call: show the microphone button (crossed out while muted). Mini: the small
+    /// chip it becomes when hidden during a call (the way back), with the state word and the microphone button.</summary>
+    public void SetCall(bool micShown, bool muted, bool mini) {
+      if (micShown == this.micShown && muted == this.muted && mini == this.mini) return;
+      this.micShown = micShown; this.muted = muted; this.mini = mini;
+      AccessibleName = mini ? "Smokey, " + status + ". Click to show the floating button." : "Smokey, " + status;
+      if (Visible) Render();
+    }
+    public bool Mini { get { return mini; } }
+    public bool Muted { get { return muted; } }
     public string Notice { get { return notice; } }
     public string NoticeKind { get { return noticeKind; } }
 
@@ -92,20 +107,80 @@ namespace WakeUi {
             g.DrawLine(pen, cx, cy - r, cx, cy + r * 0.6f);
             g.DrawLines(pen, new[] { new PointF(cx - r * 0.7f, cy), new PointF(cx, cy + r * 0.75f), new PointF(cx + r * 0.7f, cy) });
             break;
+          case "muted": DrawMic(g, cx, cy, r, c, true); break;
           default: g.DrawEllipse(pen, cx - r + S(1), cy - r + S(1), 2 * r - S(2), 2 * r - S(2)); break;  // ring
+        }
+      }
+    }
+
+    // A microphone, crossed out when slashed.
+    void DrawMic(Graphics g, float cx, float cy, float r, Color c, bool slashed) {
+      using (var b = new SolidBrush(c))
+      using (var pen = new Pen(c, Math.Max(1.5f, 1.7f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+        using (var body = Round(new RectangleF(cx - r * 0.38f, cy - r, r * 0.76f, r * 1.25f), r * 0.38f)) g.FillPath(b, body);
+        g.DrawArc(pen, cx - r * 0.7f, cy - r * 0.55f, r * 1.4f, r * 1.2f, 0, 180);
+        g.DrawLine(pen, cx, cy + r * 0.65f, cx, cy + r);
+        g.DrawLine(pen, cx - r * 0.4f, cy + r, cx + r * 0.4f, cy + r);
+        if (slashed) {
+          using (var gap = new Pen(Color.FromArgb(22, 48, 80), Math.Max(3.5f, 4f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(gap, cx - r * 0.95f, cy - r * 0.95f, cx + r * 0.95f, cy + r * 0.95f);
+          g.DrawLine(pen, cx - r * 0.95f, cy - r * 0.95f, cx + r * 0.95f, cy + r * 0.95f);
+        }
+      }
+    }
+    // The round microphone button: filled and crossed out while muted.
+    void DrawMicButton(Graphics g, Rectangle box) {
+      using (var ring = new SolidBrush(muted ? Color.FromArgb(251, 191, 36) : Color.FromArgb(50, 148, 163, 184))) g.FillEllipse(ring, box);
+      var c = muted ? Color.FromArgb(22, 48, 80) : Color.White;
+      float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f, r = box.Width * 0.27f;
+      using (var b = new SolidBrush(c))
+      using (var pen = new Pen(c, Math.Max(1.5f, 1.6f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+        using (var body = Round(new RectangleF(cx - r * 0.38f, cy - r, r * 0.76f, r * 1.25f), r * 0.38f)) g.FillPath(b, body);
+        g.DrawArc(pen, cx - r * 0.7f, cy - r * 0.55f, r * 1.4f, r * 1.2f, 0, 180);
+        g.DrawLine(pen, cx, cy + r * 0.65f, cx, cy + r);
+        if (muted) {
+          using (var gap = new Pen(Color.FromArgb(251, 191, 36), Math.Max(3.5f, 4f * scale)) { StartCap = LineCap.Round }) g.DrawLine(gap, cx - r, cy - r, cx + r, cy + r);
+          g.DrawLine(pen, cx - r, cy - r, cx + r, cy + r);
         }
       }
     }
 
     int S(float v) { return (int)Math.Round(v * scale); }
 
+    // The small chip it becomes when hidden during a call: the state and the microphone button. Click it to show the button again.
+    void RenderMini() {
+      int w = S(176), h = S(46);
+      using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+      using (var g = Graphics.FromImage(bmp)) {
+        g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.Clear(Color.Transparent);
+        using (var path = Round(new RectangleF(0.5f, 0.5f, w - 1, h - 1), S(23)))
+        using (var fill = new LinearGradientBrush(new Point(0, 0), new Point(0, h), Color.FromArgb(242, 22, 48, 80), Color.FromArgb(242, 12, 30, 54)))
+        using (var edge = new Pen(Color.FromArgb(90, 148, 163, 184), Math.Max(1, scale))) { g.FillPath(fill, path); g.DrawPath(edge, path); }
+        using (var halo = new SolidBrush(Color.FromArgb(60, dot))) g.FillEllipse(halo, S(10), S(13), S(20), S(20));
+        DrawShape(g, shape, dot, S(20), S(23));
+        using (var tf = new Font("Segoe UI Semibold", 9.5f * 96f / 72f * scale, GraphicsUnit.Pixel))
+        using (var sf = new Font("Segoe UI", 8f * 96f / 72f * scale, GraphicsUnit.Pixel))
+        using (var dim = new SolidBrush(Color.FromArgb(203, 213, 225))) {
+          var one = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+          g.DrawString(title, tf, Brushes.White, S(36), S(4));
+          g.DrawString(status, sf, dim, new RectangleF(S(37), S(23), w - S(86), S(18)), one);
+        }
+        micBox = micShown ? new Rectangle(w - S(40), S(9), S(28), S(28)) : Rectangle.Empty;
+        if (micShown) DrawMicButton(g, micBox);
+        actionBox = arrowBox = noticeBox = closeBox = Rectangle.Empty;
+        Apply(bmp);
+      }
+    }
+
     public void Render() {
       if (!IsHandleCreated) CreateHandle();
+      if (mini) { RenderMini(); return; }
       {
         // Drawn in pixels at the screen's DPI, so it's sharp on a scaled display.
         var lines = Expanded ? details.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
         bool showInfo = !Expanded && info.Length > 0;
-        int w = S(Expanded ? 320 : showInfo ? 270 : 240);
+        // Room for the x, and for the microphone button during a call.
+        int w = S((Expanded ? 320 : showInfo ? 270 : 240) + 30 + (micShown ? 32 : 0));
         int h = Expanded ? S(58) + lines.Length * S(19) + S(10) : S(showInfo ? 66 : 50);
         int top = h;  // where the notice strip starts
         // The notice wraps to a second line rather than cutting off what it says.
@@ -179,18 +254,28 @@ namespace WakeUi {
               using (var track = new SolidBrush(Color.FromArgb(70, 148, 163, 184))) g.FillRectangle(track, S(92), S(14), S(40), S(3));
               using (var b = new SolidBrush(dot)) g.FillRectangle(b, S(92), S(14), S(40) * Math.Min(100, level) / 100, S(3));
             }
+            // The x that hides the button (from the menu, or the chip during a call, it comes back).
+            closeBox = new Rectangle(w - S(10) - S(22), S(14), S(22), S(22));
+            using (var ring = new SolidBrush(Color.FromArgb(36, 148, 163, 184))) g.FillEllipse(ring, closeBox);
+            using (var pen = new Pen(Color.FromArgb(203, 213, 225), Math.Max(1.5f, 1.5f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+              float cx = closeBox.X + closeBox.Width / 2f, cy = closeBox.Y + closeBox.Height / 2f, d = S(4);
+              g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d); g.DrawLine(pen, cx - d, cy + d, cx + d, cy - d);
+            }
             // The Start or Stop button.
             actionBox = Rectangle.Empty;
             if (action.Length > 0) {
               var size = g.MeasureString(action, bf);
-              actionBox = new Rectangle(w - S(14) - (int)size.Width - S(20), S(11), (int)size.Width + S(20), S(28));
+              actionBox = new Rectangle(closeBox.X - S(6) - (int)size.Width - S(20), S(11), (int)size.Width + S(20), S(28));
               var stop = action == "Stop";
               using (var p = Round(actionBox, S(14)))
               using (var b = new SolidBrush(stop ? Color.FromArgb(190, 18, 60) : Color.FromArgb(234, 88, 12))) g.FillPath(b, p);
               g.DrawString(action, bf, Brushes.White, actionBox.X + S(10), actionBox.Y + (actionBox.Height - size.Height) / 2);
             }
+            // The microphone button, during a call.
+            int right = actionBox.IsEmpty ? closeBox.X - S(6) : actionBox.X - S(6);
+            micBox = Rectangle.Empty;
+            if (micShown) { micBox = new Rectangle(right - S(26), S(12), S(26), S(26)); DrawMicButton(g, micBox); right = micBox.X - S(6); }
             // The arrow that opens and closes the larger view.
-            int right = actionBox.IsEmpty ? w - S(14) : actionBox.X - S(6);
             arrowBox = new Rectangle(right - S(26), S(12), S(26), S(26));
             using (var ring = new SolidBrush(Color.FromArgb(50, 148, 163, 184))) g.FillEllipse(ring, arrowBox);
             using (var pen = new Pen(Color.White, Math.Max(1.5f, 1.6f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
@@ -236,8 +321,17 @@ namespace WakeUi {
       if (e.Button != MouseButtons.Left) return;
       down = true; dragging = false; downAt = e.Location;
     }
+    // Hover names each button (the tooltip), since the button is a picture.
+    string TipAt(Point p) {
+      if (micBox.Contains(p)) return muted ? "Unmute the microphone" : "Mute the microphone (Smokey stops hearing you; the call goes on)";
+      if (mini) return "Show the floating button";
+      if (closeBox.Contains(p)) return "Hide the floating button (bring it back from the tray icon)";
+      if (arrowBox.Contains(p)) return Expanded ? "Smaller view" : "Larger view";
+      if (actionBox.Contains(p)) return action == "Stop" ? "End the conversation" : "Talk to Smokey";
+      return "";
+    }
     protected override void OnMouseMove(MouseEventArgs e) {
-      if (!down) return;
+      if (!down) { var t = TipAt(e.Location); if (t != tipText) { tipText = t; tip.SetToolTip(this, t); } return; }
       if (!dragging && Math.Abs(e.X - downAt.X) + Math.Abs(e.Y - downAt.Y) > S(4)) dragging = true;
       if (dragging) { Left += e.X - downAt.X; Top += e.Y - downAt.Y; }
     }
@@ -245,13 +339,93 @@ namespace WakeUi {
       if (e.Button != MouseButtons.Left || !down) return;
       down = false;
       if (dragging) { Clicks.Enqueue("moved|" + Left + "," + Top); return; }
-      if (actionBox.Contains(e.Location)) Clicks.Enqueue(action == "Stop" ? "stop" : "start");
+      if (micBox.Contains(e.Location)) Clicks.Enqueue("mute");
+      else if (mini) Clicks.Enqueue("restore");
+      else if (closeBox.Contains(e.Location)) Clicks.Enqueue("hide");
+      else if (actionBox.Contains(e.Location)) Clicks.Enqueue(action == "Stop" ? "stop" : "start");
       else if (noticeBox.Contains(e.Location)) Clicks.Enqueue("notice");
       else if (arrowBox.Contains(e.Location)) { Expanded = !Expanded; Clicks.Enqueue("expanded|" + (Expanded ? "1" : "0")); Render(); }
       else Clicks.Enqueue("front");
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
-      if (e.Button == MouseButtons.Left && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location)) Clicks.Enqueue("activity");
+      if (e.Button == MouseButtons.Left && !mini && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location)) Clicks.Enqueue("activity");
+    }
+  }
+
+  /// <summary>
+  /// Mutes the PC's microphones the way the Windows volume mixer does (Core Audio endpoint mute), so whatever is
+  /// recording, Smokey's page included, gets silence at once; no focus, no network. Only devices that weren't
+  /// already muted are muted, and their ids are returned so exactly those are unmuted later.
+  /// </summary>
+  public static class Mic {
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class Enumerator { }
+    [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceEnumerator {
+      int EnumAudioEndpoints(int dataFlow, int stateMask, out IMMDeviceCollection devices);
+      int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint);
+      int GetDevice([MarshalAs(UnmanagedType.LPWStr)] string id, out IMMDevice device);
+    }
+    [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDeviceCollection { int GetCount(out uint count); int Item(uint index, out IMMDevice device); }
+    [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMMDevice {
+      int Activate(ref Guid iid, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object iface);
+      int OpenPropertyStore(int access, out IntPtr properties);
+      int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    }
+    [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioEndpointVolume {
+      int RegisterControlChangeNotify(IntPtr notify); int UnregisterControlChangeNotify(IntPtr notify);
+      int GetChannelCount(out uint count);
+      int SetMasterVolumeLevel(float level, ref Guid context); int SetMasterVolumeLevelScalar(float level, ref Guid context);
+      int GetMasterVolumeLevel(out float level); int GetMasterVolumeLevelScalar(out float level);
+      int SetChannelVolumeLevel(uint channel, float level, ref Guid context); int SetChannelVolumeLevelScalar(uint channel, float level, ref Guid context);
+      int GetChannelVolumeLevel(uint channel, out float level); int GetChannelVolumeLevelScalar(uint channel, out float level);
+      int SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, ref Guid context);
+      int GetMute([MarshalAs(UnmanagedType.Bool)] out bool mute);
+    }
+    static IAudioEndpointVolume Volume(IMMDevice d) {
+      var iid = typeof(IAudioEndpointVolume).GUID; object o;
+      Marshal.ThrowExceptionForHR(d.Activate(ref iid, 23 /* CLSCTX_ALL */, IntPtr.Zero, out o));
+      return (IAudioEndpointVolume)o;
+    }
+    static IMMDeviceEnumerator Devices() { return (IMMDeviceEnumerator)new Enumerator(); }
+    /// <summary>How many recording devices are working right now.</summary>
+    public static int Count() {
+      IMMDeviceCollection all; Marshal.ThrowExceptionForHR(Devices().EnumAudioEndpoints(1 /* capture */, 1 /* active */, out all));
+      uint n; all.GetCount(out n); return (int)n;
+    }
+    /// <summary>Mutes every working recording device that isn't muted; returns the ids it muted.</summary>
+    public static string[] MuteAll() {
+      var done = new System.Collections.Generic.List<string>();
+      IMMDeviceCollection all; Marshal.ThrowExceptionForHR(Devices().EnumAudioEndpoints(1, 1, out all));
+      uint n; all.GetCount(out n);
+      var ctx = Guid.Empty;
+      for (uint i = 0; i < n; i++) {
+        try {
+          IMMDevice d; all.Item(i, out d);
+          string id; d.GetId(out id);
+          var v = Volume(d); bool was; v.GetMute(out was);
+          if (was) continue;
+          Marshal.ThrowExceptionForHR(v.SetMute(true, ref ctx));
+          bool now; v.GetMute(out now);
+          if (now) done.Add(id);
+        } catch { }
+      }
+      return done.ToArray();
+    }
+    /// <summary>Unmutes exactly these devices (the ones MuteAll muted); returns how many it unmuted.</summary>
+    public static int Unmute(string[] ids) {
+      int count = 0; var ctx = Guid.Empty;
+      foreach (var id in ids ?? new string[0]) {
+        if (string.IsNullOrEmpty(id)) continue;
+        try { IMMDevice d; Marshal.ThrowExceptionForHR(Devices().GetDevice(id, out d)); Marshal.ThrowExceptionForHR(Volume(d).SetMute(false, ref ctx)); count++; } catch { }
+      }
+      return count;
+    }
+    /// <summary>Whether this device is muted (null if it's gone).</summary>
+    public static bool? IsMuted(string id) {
+      try { IMMDevice d; Marshal.ThrowExceptionForHR(Devices().GetDevice(id, out d)); bool m; Volume(d).GetMute(out m); return m; } catch { return null; }
     }
   }
 
