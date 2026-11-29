@@ -22,12 +22,12 @@
 
 param([switch]$Test)
 
-$Version = "6.10.0"
+$Version = "6.11.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
 $PhraseShown   = ($Phrase -split "\|")[0].Trim()   # the one the windows mention
-$Url           = "https://project-checkin.dev.limestonetg.com/assistant?start=voice&close=1"   # close=1: the window closes itself once the conversation is saved
+$Url           = "https://project-checkin.dev.limestonetg.com/assistant?start=voice&close=1&compact=1"   # the Ask chat with Talk here on; close=1: the window closes once the call is saved; compact=1: laid out for the phone-sized window
 $Browser       = "edge-app"     # edge-app, chrome-app, or default
 # How easily it opens: low, normal or high. Also on the tray icon's menu, which remembers your choice.
 $Sensitivity   = "normal"
@@ -224,6 +224,20 @@ function Get-StopStep([string]$state, [double]$seconds, [bool]$open, [bool]$ours
   return "none"
 }
 
+# Smokey's phone-sized window: where it goes. The place it was left (if it's still on a screen), else about 400 x 820
+# (scaled for the display) at the right, above the floating button, kept inside the screen. Returns x, y, width, height.
+function Get-PhoneBounds([string]$saved, $area, [double]$scale, [int]$above) {
+  if ($saved -match "^(-?\d+),(-?\d+),(\d+),(\d+)$") {
+    $x, $y, $w, $h = [int]$Matches[1], [int]$Matches[2], [int]$Matches[3], [int]$Matches[4]
+    if ($w -ge 300 -and $h -ge 300 -and $x + 40 -lt $area.Right -and $x + $w - 40 -gt $area.Left -and $y -ge $area.Top - 10 -and $y + 40 -lt $area.Bottom) { return @($x, $y, $w, $h) }
+  }
+  $w = [int][Math]::Round(400 * $scale); $h = [int][Math]::Min([Math]::Round(820 * $scale), $area.Height - [int](24 * $scale))
+  $x = $area.Right - $w - [int](24 * $scale)
+  $bottom = if ($above -gt $area.Top + $h) { $above - [int](12 * $scale) } else { $area.Bottom - [int](12 * $scale) }
+  $y = [Math]::Max($area.Top + [int](12 * $scale), $bottom - $h)
+  return @($x, $y, $w, $h)
+}
+
 # The floating button's form: "full"; "mini" when hidden while a call is on (a small chip stays, the way back, with
 # the microphone button); "hidden" when hidden and nothing is running (the tray icon brings it back).
 function Get-PillView([bool]$hidden, [bool]$callOn) {
@@ -261,6 +275,11 @@ if ($Test) {
   $cases += ,@("stop: never closes a window it didn't open", (Get-StopStep "asked" 4.2 $true $false), "give-up")
   $cases += ,@("stop: closed after closing", (Get-StopStep "closing" 5 $false $true), "done")
   $cases += ,@("stop: still there after closing", (Get-StopStep "closing" 9.5 $true $true), "give-up")
+  $screen = [pscustomobject]@{ Left = 0; Top = 0; Right = 1920; Bottom = 1040; Height = 1040 }
+  $cases += ,@("phone window: first time, right side above the button", ((Get-PhoneBounds "" $screen 1 900) -join ","), "1496,68,400,820")
+  $cases += ,@("phone window: scaled display, fits the screen", ((Get-PhoneBounds "" $screen 1.5 1000) -join ","), "1284,18,600,1004")
+  $cases += ,@("phone window: where it was left", ((Get-PhoneBounds "100,50,420,700" $screen 1 900) -join ","), "100,50,420,700")
+  $cases += ,@("phone window: left on a screen that's gone", ((Get-PhoneBounds "4000,50,420,700" $screen 1 900) -join ","), "1496,68,400,820")
   $cases += ,@("button: shown", (Get-PillView $false $false), "full")
   $cases += ,@("button: shown on a call", (Get-PillView $false $true), "full")
   $cases += ,@("button: hidden, nothing running", (Get-PillView $true $false), "hidden")
@@ -455,6 +474,18 @@ namespace WakeListenerWindows {
     public static bool Visible(IntPtr w) { return w != IntPtr.Zero && IsWindowVisible(w); }
     public static string TitleOf(IntPtr w) { if (w == IntPtr.Zero) return ""; var t = new StringBuilder(512); GetWindowText(w, t, t.Capacity); return t.ToString(); }
     public static void Hide(IntPtr w) { if (w != IntPtr.Zero) ShowWindow(w, 0); }
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr w, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr w, out Rect r);
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr w);
+    struct Rect { public int Left, Top, Right, Bottom; }
+    /// <summary>Moves and sizes the window (not its place in front or behind, and without taking focus).</summary>
+    public static void Place(IntPtr w, int x, int y, int cx, int cy) { if (w != IntPtr.Zero) SetWindowPos(w, IntPtr.Zero, x, y, cx, cy, 0x0004 | 0x0010); }
+    /// <summary>Keeps the window above others (on) or lets it go behind them again (off).</summary>
+    public static void OnTop(IntPtr w, bool on) { if (w != IntPtr.Zero) SetWindowPos(w, new IntPtr(on ? -1 : -2), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); }
+    /// <summary>"x,y,width,height", or "" when there's no such window.</summary>
+    public static string Bounds(IntPtr w) { Rect r; return w != IntPtr.Zero && GetWindowRect(w, out r) ? r.Left + "," + r.Top + "," + (r.Right - r.Left) + "," + (r.Bottom - r.Top) : ""; }
+    public static bool Maximized(IntPtr w) { return w != IntPtr.Zero && IsZoomed(w); }
+    public static bool Minimized(IntPtr w) { return w != IntPtr.Zero && IsIconic(w); }
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr window, uint msg, IntPtr wParam, IntPtr lParam);
     /// <summary>Asks the window to close (WM_CLOSE), as its X does: no focus needed, works while it's hidden.</summary>
     public static bool Close(IntPtr w) { return w != IntPtr.Zero && IsWindow(w) && PostMessage(w, 0x0010, IntPtr.Zero, IntPtr.Zero); }
@@ -877,6 +908,7 @@ function Step-Pill {
   if ($script:pasteRequested) { $script:pasteRequested = $false; Paste-Key }
   Step-Link
   Step-Track
+  Step-Phone
   Step-Hide
   Step-Stop
   Update-Pill
@@ -892,9 +924,40 @@ function Step-Track {
   $w = [WakeListenerWindows.Browser]::Find($AssistantTitle)
   if ($w -ne [IntPtr]::Zero) { $script:ourWindow = $w }
 }
+# Smokey's phone-sized window (the Ask chat, compact): placed where it was left (or at the right, above the floating
+# button), kept on top of other windows unless unpinned ("Keep Smokey's window on top"), its place and size remembered.
+# Its title bar's buttons: maximise = the full app (the sidebar comes back; the call goes on), restore = phone-sized again,
+# minimise = back to just the floating button (the call goes on; click the button or its window button to bring it back).
+$script:phonePlaced = $false; $script:phoneTop = $null; $script:phoneSavedAt = [datetime]::MinValue; $script:phoneLast = ""
+function Step-Phone {
+  $w = $script:ourWindow
+  if ($Browser -notlike "*-app" -or $w -eq [IntPtr]::Zero -or -not [WakeListenerWindows.Browser]::Alive($w, $AssistantTitle)) { $script:phonePlaced = $false; $script:phoneTop = $null; return }
+  if (-not $script:phonePlaced) {
+    $script:phonePlaced = $true
+    $area = [System.Windows.Forms.Screen]::FromPoint($pill.Location).WorkingArea
+    $g = $pill.CreateGraphics(); $scale = $g.DpiX / 96; $g.Dispose()
+    $b = Get-PhoneBounds (Get-Setting "phone-window") $area $scale $(if ($pill.Visible) { $pill.Top } else { 0 })
+    [WakeListenerWindows.Browser]::Place($w, $b[0], $b[1], $b[2], $b[3])
+    $script:phoneLast = $b -join ","
+  }
+  $big = [WakeListenerWindows.Browser]::Maximized($w)
+  if ([WakeListenerWindows.Browser]::Minimized($w) -and [WakeListenerWindows.Browser]::Visible($w)) {
+    $script:assistantWindow = $w
+    [WakeListenerWindows.Browser]::Hide($w); $script:keepShown = $false
+    Say "Smokey's window is tucked away: the call goes on. Click the floating button to bring it back." DarkGray
+    return
+  }
+  $top = (-not $big) -and ((Get-Setting "window-on-top") -ne "no")
+  if ($top -ne $script:phoneTop) { [WakeListenerWindows.Browser]::OnTop($w, $top); $script:phoneTop = $top }
+  # Moved or resized by hand: remembered (not while maximised), at most every 2 seconds.
+  if (-not $big -and [WakeListenerWindows.Browser]::Visible($w) -and ((Get-Date) - $script:phoneSavedAt).TotalSeconds -ge 2) {
+    $now = [WakeListenerWindows.Browser]::Bounds($w)
+    if ($now -and $now -ne $script:phoneLast) { $script:phoneLast = $now; $script:phoneSavedAt = Get-Date; Set-Setting "phone-window" $now }
+  }
+}
 function Step-Hide {
   if (-not $script:openedAt) { return }
-  if ((Get-Setting "hide-window") -eq "no" -or $script:keepShown) { $script:openedAt = $null; return }
+  if ((Get-Setting "hide-window") -ne "yes" -or $script:keepShown) { $script:openedAt = $null; return }
   if (((Get-Date) - $script:openedAt).TotalSeconds -lt 6) { return }
   $w = [WakeListenerWindows.Browser]::Find($AssistantTitle)
   if ($w -ne [IntPtr]::Zero) {
@@ -904,8 +967,11 @@ function Step-Hide {
     Say "Smokey's window is hidden while he talks: click Floating Smokey to show it." DarkGray
   } elseif (((Get-Date) - $script:openedAt).TotalSeconds -gt 60) { $script:openedAt = $null }
 }
-$hideItem = New-Object System.Windows.Forms.MenuItem("Hide Smokey's window while he talks")
-$hideItem.Checked = ((Get-Setting "hide-window") -ne "no")
+$hideItem = New-Object System.Windows.Forms.MenuItem("Hide Smokey's window while he talks (just the floating button)")
+$topItem = New-Object System.Windows.Forms.MenuItem("Keep Smokey's window on top")
+$topItem.Checked = ((Get-Setting "window-on-top") -ne "no")
+$topItem.add_Click({ $this.Checked = -not $this.Checked; Set-Setting "window-on-top" $(if ($this.Checked) { "yes" } else { "no" }); $script:phoneTop = $null })
+$hideItem.Checked = ((Get-Setting "hide-window") -eq "yes")
 $hideItem.add_Click({ $this.Checked = -not $this.Checked; Set-Setting "hide-window" $(if ($this.Checked) { "yes" } else { "no" }) })
 
 # Stop: the listener tells Project Check-in (with its key) to end this person's call. The open page asks once a second,
@@ -972,6 +1038,7 @@ $script:tray.add_MouseClick({ if ($_.Button -eq [System.Windows.Forms.MouseButto
 $script:tray.ContextMenu.MenuItems.Add(1, $script:pillItem) | Out-Null
 $script:tray.ContextMenu.MenuItems.Add(3, $showItem2) | Out-Null
 $script:tray.ContextMenu.MenuItems.Add(4, $hideItem) | Out-Null
+$script:tray.ContextMenu.MenuItems.Add(5, $topItem) | Out-Null
 if ((Get-Setting "button-shown") -ne "no") { $pill.Show() } else { $script:pillHidden = $true; $script:pillItem.Text = "Show floating button" }
 
 # ---- Setting up the engine (first run, or after an update) ------------------

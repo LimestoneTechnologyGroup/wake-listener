@@ -16,7 +16,8 @@ namespace WakeUi {
   /// "expanded|1" or "expanded|0" (the arrow opens and closes the larger view),
   /// "notice" (the notice strip at the bottom was clicked: install or retry an update),
   /// "mute" (the microphone button, shown only during a call), "hide" (the x),
-  /// "restore" (the small chip it becomes when hidden during a call was clicked).
+  /// "restore" (the small chip it becomes when hidden during a call was clicked). The window button (during a call)
+  /// sends "front", as a click on the button itself does: Smokey's window shown, or tucked away.
   /// The state is a word and a shape (never colour alone): circle Sleeping,
   /// circle in a ring On a call, ring Connecting/Starting/Setting up, two bars
   /// Paused, triangle with "!" a problem, down arrow Updating, crossed-out microphone Muted.
@@ -29,7 +30,7 @@ namespace WakeUi {
     Color dot = Color.FromArgb(251, 191, 36);
     int level = -1;
     float scale = 1f;
-    Rectangle actionBox = Rectangle.Empty, arrowBox = Rectangle.Empty, noticeBox = Rectangle.Empty, micBox = Rectangle.Empty, closeBox = Rectangle.Empty;
+    Rectangle actionBox = Rectangle.Empty, arrowBox = Rectangle.Empty, noticeBox = Rectangle.Empty, micBox = Rectangle.Empty, closeBox = Rectangle.Empty, windowBox = Rectangle.Empty;
     bool micShown, muted, mini;
     readonly ToolTip tip = new ToolTip { InitialDelay = 400, ShowAlways = true };
     string tipText = "";
@@ -167,7 +168,7 @@ namespace WakeUi {
         }
         micBox = micShown ? new Rectangle(w - S(40), S(9), S(28), S(28)) : Rectangle.Empty;
         if (micShown) DrawMicButton(g, micBox);
-        actionBox = arrowBox = noticeBox = closeBox = Rectangle.Empty;
+        actionBox = arrowBox = noticeBox = closeBox = windowBox = Rectangle.Empty;
         Apply(bmp);
       }
     }
@@ -180,7 +181,7 @@ namespace WakeUi {
         var lines = Expanded ? details.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
         bool showInfo = !Expanded && info.Length > 0;
         // Room for the x, and for the microphone button during a call.
-        int w = S((Expanded ? 320 : showInfo ? 270 : 240) + 30 + (micShown ? 32 : 0));
+        int w = S((Expanded ? 320 : showInfo ? 270 : 240) + 30 + (micShown ? 64 : 0));
         int h = Expanded ? S(58) + lines.Length * S(19) + S(10) : S(showInfo ? 66 : 50);
         int top = h;  // where the notice strip starts
         // The notice wraps to a second line rather than cutting off what it says.
@@ -275,6 +276,18 @@ namespace WakeUi {
             int right = actionBox.IsEmpty ? closeBox.X - S(6) : actionBox.X - S(6);
             micBox = Rectangle.Empty;
             if (micShown) { micBox = new Rectangle(right - S(26), S(12), S(26), S(26)); DrawMicButton(g, micBox); right = micBox.X - S(6); }
+            // The button for Smokey's window (the Ask chat, phone-sized), during a call: shows it, or tucks it away.
+            windowBox = Rectangle.Empty;
+            if (micShown) {
+              windowBox = new Rectangle(right - S(26), S(12), S(26), S(26));
+              using (var ring = new SolidBrush(Color.FromArgb(50, 148, 163, 184))) g.FillEllipse(ring, windowBox);
+              using (var pen = new Pen(Color.White, Math.Max(1.4f, 1.5f * scale))) {
+                float cx = windowBox.X + windowBox.Width / 2f, cy = windowBox.Y + windowBox.Height / 2f;
+                using (var phone = Round(new RectangleF(cx - S(4.5f), cy - S(7), S(9), S(14)), S(2))) g.DrawPath(pen, phone);
+                g.DrawLine(pen, cx - S(1.5f), cy + S(4.5f), cx + S(1.5f), cy + S(4.5f));
+              }
+              right = windowBox.X - S(6);
+            }
             // The arrow that opens and closes the larger view.
             arrowBox = new Rectangle(right - S(26), S(12), S(26), S(26));
             using (var ring = new SolidBrush(Color.FromArgb(50, 148, 163, 184))) g.FillEllipse(ring, arrowBox);
@@ -325,6 +338,7 @@ namespace WakeUi {
     string TipAt(Point p) {
       if (micBox.Contains(p)) return muted ? "Unmute the microphone" : "Mute the microphone (Smokey stops hearing you; the call goes on)";
       if (mini) return "Show the floating button";
+      if (windowBox.Contains(p)) return "Show or tuck away Smokey's window (the Ask chat)";
       if (closeBox.Contains(p)) return "Hide the floating button (bring it back from the tray icon)";
       if (arrowBox.Contains(p)) return Expanded ? "Smaller view" : "Larger view";
       if (actionBox.Contains(p)) return action == "Stop" ? "End the conversation" : "Talk to Smokey";
@@ -342,13 +356,14 @@ namespace WakeUi {
       if (micBox.Contains(e.Location)) Clicks.Enqueue("mute");
       else if (mini) Clicks.Enqueue("restore");
       else if (closeBox.Contains(e.Location)) Clicks.Enqueue("hide");
+      else if (windowBox.Contains(e.Location)) Clicks.Enqueue("front");
       else if (actionBox.Contains(e.Location)) Clicks.Enqueue(action == "Stop" ? "stop" : "start");
       else if (noticeBox.Contains(e.Location)) Clicks.Enqueue("notice");
       else if (arrowBox.Contains(e.Location)) { Expanded = !Expanded; Clicks.Enqueue("expanded|" + (Expanded ? "1" : "0")); Render(); }
       else Clicks.Enqueue("front");
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
-      if (e.Button == MouseButtons.Left && !mini && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location)) Clicks.Enqueue("activity");
+      if (e.Button == MouseButtons.Left && !mini && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location) && !windowBox.Contains(e.Location)) Clicks.Enqueue("activity");
     }
   }
 
