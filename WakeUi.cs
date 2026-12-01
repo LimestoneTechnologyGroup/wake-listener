@@ -30,6 +30,8 @@ namespace WakeUi {
     Color dot = Color.FromArgb(251, 191, 36);
     int level = -1;
     float scale = 1f;
+    // The larger view's links (a line "words<tab>https://..." shows the words and a "Join" to click).
+    readonly System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<Rectangle, string>> links = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<Rectangle, string>>();
     Rectangle actionBox = Rectangle.Empty, arrowBox = Rectangle.Empty, noticeBox = Rectangle.Empty, micBox = Rectangle.Empty, closeBox = Rectangle.Empty, windowBox = Rectangle.Empty;
     bool micShown, muted, mini;
     readonly ToolTip tip = new ToolTip { InitialDelay = 400, ShowAlways = true };
@@ -223,9 +225,26 @@ namespace WakeUi {
                 using (var head = new SolidBrush(Color.FromArgb(148, 163, 184)))
                 using (var body = new SolidBrush(Color.FromArgb(226, 232, 240))) {
                   float y = S(56);
+                  links.Clear();
                   foreach (var raw in lines) {
                     if (raw.StartsWith("#")) g.DrawString(raw.Substring(1).Trim().ToUpperInvariant(), hf, head, new RectangleF(S(14), y + S(3), w - S(28), S(18)), one);
-                    else g.DrawString(raw, sf, body, new RectangleF(S(18), y, w - S(32), S(19)), one);
+                    else {
+                      int tab = raw.IndexOf('	');
+                      string text = tab < 0 ? raw : raw.Substring(0, tab), url = tab < 0 ? "" : raw.Substring(tab + 1).Trim();
+                      bool link = url.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+                      int room = 0;
+                      if (link)
+                        using (var lf = new Font("Segoe UI Semibold", 8.75f * 96f / 72f * scale, FontStyle.Underline, GraphicsUnit.Pixel))
+                        using (var lb = new SolidBrush(Color.FromArgb(147, 197, 253))) {
+                          // A word (underlined) as well as a colour, so it reads as a link without colour.
+                          var size = g.MeasureString("Join", lf);
+                          room = (int)size.Width + S(8);
+                          int lx = w - S(14) - (int)size.Width;
+                          g.DrawString("Join", lf, lb, lx, y);
+                          links.Add(new System.Collections.Generic.KeyValuePair<Rectangle, string>(new Rectangle(lx - S(4), (int)y - S(2), (int)size.Width + S(8), S(21)), url));
+                        }
+                      g.DrawString(text, sf, body, new RectangleF(S(18), y, w - S(32) - room, S(19)), one);
+                    }
                     y += S(19);
                   }
                 }
@@ -359,8 +378,13 @@ namespace WakeUi {
       else if (windowBox.Contains(e.Location)) Clicks.Enqueue("front");
       else if (actionBox.Contains(e.Location)) Clicks.Enqueue(action == "Stop" ? "stop" : "start");
       else if (noticeBox.Contains(e.Location)) Clicks.Enqueue("notice");
+      else if (Expanded && LinkAt(e.Location) != null) Clicks.Enqueue("open|" + LinkAt(e.Location));
       else if (arrowBox.Contains(e.Location)) { Expanded = !Expanded; Clicks.Enqueue("expanded|" + (Expanded ? "1" : "0")); Render(); }
       else Clicks.Enqueue("front");
+    }
+    string LinkAt(Point p) {
+      foreach (var l in links) if (l.Key.Contains(p)) return l.Value;
+      return null;
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
       if (e.Button == MouseButtons.Left && !mini && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location) && !windowBox.Contains(e.Location)) Clicks.Enqueue("activity");

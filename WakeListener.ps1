@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.11.1"
+$Version = "6.12.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -238,6 +238,35 @@ function Get-PhoneBounds([string]$saved, $area, [double]$scale, [int]$above) {
   return @($x, $y, $w, $h)
 }
 
+# The larger view's meetings: every one in the next 24 hours, else the next 3, as Project Check-in sends them
+# (an older one sends only the next). One line each: when, then the title; a join link goes after a tab, which the
+# button draws as a "Join" you can click.
+function Get-MeetingLines($meetings, $next, [datetime]$now) {
+  $list = @($meetings | Where-Object { $_ })
+  if (-not $list.Count -and $next) { $list = @($next) }
+  if (-not $list.Count) { return @("#Meetings", "Nothing else on your calendar.") }
+  $soon = @($list | Where-Object { ([datetime]$_.start) -lt $now.AddHours(24) }).Count -eq $list.Count
+  $out = @($(if ($soon) { "#Meetings in the next 24 hours ($($list.Count))" } else { "#Next meetings (none in the next 24 hours)" }))
+  foreach ($m in $list) {
+    $s = [datetime]$m.start
+    $when = if ($s -le $now) { "Now" } elseif ($s.Date -eq $now.Date) { $s.ToString("h:mm tt") } else { $s.ToString("ddd h:mm tt") }
+    $line = $when + "  " + ([string]$m.subject -replace "\s+", " ").Trim()
+    if ([string]$m.joinUrl -match '^https://\S+$') { $line += "`t" + $m.joinUrl }
+    $out += $line
+  }
+  return $out
+}
+# The button's one line: the first meeting, and how many more.
+function Get-MeetingWord($meetings, $next, [datetime]$now) {
+  $list = @($meetings | Where-Object { $_ })
+  if (-not $list.Count -and $next) { $list = @($next) }
+  if (-not $list.Count) { return "" }
+  $s = [datetime]$list[0].start
+  $word = $(if ($s -le $now) { "Now: " + $list[0].subject } else { "Next: " + $list[0].subject + " " + $s.ToString($(if ($s.Date -eq $now.Date) { "h:mm tt" } else { "ddd h:mm tt" })) })
+  if ($list.Count -gt 1) { $word += " (+" + ($list.Count - 1) + ")" }
+  return $word
+}
+
 # The floating button's form: "full"; "mini" when hidden while a call is on (a small chip stays, the way back, with
 # the microphone button); "hidden" when hidden and nothing is running (the tray icon brings it back).
 function Get-PillView([bool]$hidden, [bool]$callOn) {
@@ -287,6 +316,18 @@ if ($Test) {
   $cases += ,@("mic: muted on a call stays muted", (Get-MicStep $true $true), "none")
   $cases += ,@("mic: call over, unmute", (Get-MicStep $true $false), "unmute")
   $cases += ,@("mic: not muted, nothing to do", (Get-MicStep $false $false), "none")
+  $at = [datetime]"2026-12-01T08:30:00"
+  $three = @(
+    [pscustomobject]@{ subject = "Standup"; start = "2026-12-01T08:15:00"; end = "2026-12-01T08:45:00"; joinUrl = "https://teams.microsoft.com/l/meetup-join/1" },
+    [pscustomobject]@{ subject = "Farragut  Mayor"; start = "2026-12-01T11:30:00"; end = "2026-12-01T12:30:00" },
+    [pscustomobject]@{ subject = "Chamber Breakfast"; start = "2026-12-02T07:30:00"; end = "2026-12-02T09:00:00"; joinUrl = "javascript:alert(1)" })
+  $cases += ,@("meetings: the next 24 hours", ((Get-MeetingLines $three $null $at) -join "|"), "#Meetings in the next 24 hours (3)|Now  Standup`thttps://teams.microsoft.com/l/meetup-join/1|11:30 AM  Farragut Mayor|Wed 7:30 AM  Chamber Breakfast")
+  $later = @([pscustomobject]@{ subject = "Demo"; start = "2026-12-03T09:00:00"; end = "2026-12-03T10:00:00" })
+  $cases += ,@("meetings: none in 24 hours, the next ones", ((Get-MeetingLines $later $null $at) -join "|"), "#Next meetings (none in the next 24 hours)|Thu 9:00 AM  Demo")
+  $cases += ,@("meetings: an older Project Check-in", ((Get-MeetingLines $null ([pscustomobject]@{ subject = "Demo"; start = "2026-12-01T09:00:00" }) $at) -join "|"), "#Meetings in the next 24 hours (1)|9:00 AM  Demo")
+  $cases += ,@("meetings: none", ((Get-MeetingLines @() $null $at) -join "|"), "#Meetings|Nothing else on your calendar.")
+  $cases += ,@("meetings: the button's line", (Get-MeetingWord $three $null $at), "Now: Standup (+2)")
+  $cases += ,@("meetings: the button's line, later", (Get-MeetingWord $later $null $at), "Next: Demo Thu 9:00 AM")
   foreach ($c in $cases) {
     $good = $c[1] -ceq $c[2]
     "{0,-8} {1}{2}" -f $(if ($good) { "ok" } else { "WRONG" }), $c[0], $(if ($good) { "" } else { "`n         got:      " + $c[1] + "`n         expected: " + $c[2] })
@@ -660,7 +701,7 @@ if ($placed -match "^(-?\d+),(-?\d+)$") {
 $pill.Location = $at
 
 # What to show under it, and the key it reads your day with.
-$script:showChoices = @(@("due", "To-dos due today"), @("kitchen", "Kitchen orders"), @("next", "Next meeting"), @("last", "Last talk with Smokey"))
+$script:showChoices = @(@("due", "To-dos due today"), @("kitchen", "Kitchen orders"), @("next", "Meetings"), @("last", "Last talk with Smokey"))
 function Get-Shown { $v = Get-Setting "show"; if ($null -eq $v) { return @("due", "next") } else { return @($v.Split(",") | Where-Object { $_ }) } }
 $showItem2 = New-Object System.Windows.Forms.MenuItem("Show on the button")
 foreach ($c in $script:showChoices) {
@@ -811,7 +852,7 @@ function Get-GlanceLine {
   $g = $script:glance; $parts = @()
   if ($shown -contains "due") { $parts += $(if ($g.dueToday) { "$($g.dueToday) due today" + $(if ($g.overdue) { " ($($g.overdue) late)" } else { "" }) } else { "Nothing due today" }) }
   if ($shown -contains "kitchen") { $parts += "Kitchen $($g.kitchen)" }
-  if ($shown -contains "next") { if ($g.nextMeeting) { $parts += ("Next: " + $g.nextMeeting.subject + " " + ([datetime]$g.nextMeeting.start).ToString("h:mm tt")) } }
+  if ($shown -contains "next") { $m = Get-MeetingWord $g.meetings $g.nextMeeting (Get-Date); if ($m) { $parts += $m } }
   if ($shown -contains "last") { if ($g.lastTalk) { $parts += ("Last talk " + ([datetime]$g.lastTalk.at).ToString("ddd h:mm tt")) } }
   return ($parts -join " · ")
 }
@@ -834,8 +875,7 @@ function Get-GlanceDetails {
     if ($g.kitchenOrders -and @($g.kitchenOrders).Count) { $out += @($g.kitchenOrders) } else { $out += "No orders waiting." }
   }
   if ($shown -contains "next") {
-    $out += "#Next meeting"
-    $out += $(if ($g.nextMeeting) { $g.nextMeeting.subject + ", " + ([datetime]$g.nextMeeting.start).ToString("ddd h:mm tt") } else { "Nothing else on your calendar." })
+    $out += Get-MeetingLines $g.meetings $g.nextMeeting (Get-Date)
   }
   if ($shown -contains "last") {
     $out += "#Last talk with Smokey"
@@ -900,6 +940,7 @@ function Step-Pill {
       "activity" { Set-WindowShown $true }
       "menu" { $script:tray.ContextMenu.Show($pill, $pill.PointToClient([System.Windows.Forms.Cursor]::Position)) }
       "moved|*" { Set-Setting "button" $click.Substring(6) }
+      "open|*" { $u = $click.Substring(5); if ($u -match '^https://\S+$') { Start-Process $u } }
       "expanded|*" { Set-Setting "expanded" $click.Substring(9); $script:glanceAt = [datetime]::MinValue }
       "notice" { if ($script:updateState -in @("available", "failed")) { $script:updateNow = $true } }
     }
