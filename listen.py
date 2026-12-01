@@ -25,6 +25,15 @@ Started by WakeListener.ps1, which reads what it prints, one event per line:
 """
 import difflib, hashlib, os, queue, re, sys, tarfile, time, urllib.request
 
+try:
+    # Check HTTPS certificates through Windows, as browsers and pip do, rather than Python's own list. Windows fetches
+    # an intermediate certificate a server leaves out and trusts a proxy's root that IT installed; Python does neither,
+    # so on some PCs the model download failed with CERTIFICATE_VERIFY_FAILED (6.11.1).
+    import truststore
+    truststore.inject_into_ssl()
+except ImportError:
+    pass  # an engine set up before 6.11.1; the tray app installs truststore when it sets the engine up again
+
 RATE = 16000
 KWS = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 ASR = "sherpa-onnx-moonshine-base-en-quantized-2026-02-27"

@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.11.0"
+$Version = "6.11.1"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -38,7 +38,7 @@ $EngineFolder  = Join-Path $env:LOCALAPPDATA "WakeListener"
 $AssistantTitle = "Assistant ·"
 $GraceSecs     = 15
 # The engine's packages, at versions tested with this release.
-$Packages      = @("sherpa-onnx==2.0.3", "sounddevice==0.5.6", "numpy==2.5.5", "sentencepiece==0.2.3", "onnxruntime==1.32.0")
+$Packages      = @("sherpa-onnx==2.0.3", "sounddevice==0.5.6", "numpy==2.5.5", "sentencepiece==0.2.3", "onnxruntime==1.32.0", "truststore==0.10.5")
 # -----------------------------------------------------------------------------
 
 $ErrorActionPreference = "Stop"
@@ -1106,7 +1106,11 @@ function Install-Engine {
   Set-Content -Path (Join-Path $EngineFolder "packages.txt") -Value ($Packages -join " ") -Encoding ASCII
   $failed = $false
   $null = Invoke-Quietly $VenvPython ("`"$ListenPy`" --setup `"$EngineFolder`"") { param($l) $parts = $l.Split("|", 2); if ($parts[0] -eq "error") { $script:setupError = $parts[1]; Say ("Model: " + $parts[1]) Red } else { Say ("Model: " + $parts[-1]) DarkGray } }
-  if (-not (Test-Engine)) { Say "The speech model didn't download. Check the internet connection, then choose 'Set up the engine again' from the tray icon." Red; return $false }
+  if (-not (Test-Engine)) {
+    # An HTTPS-inspecting proxy or antivirus whose certificate Windows doesn't trust either (listen.py checks through Windows since 6.11.1).
+    if ($script:setupError -match "CERTIFICATE_VERIFY_FAILED") { Say "The speech model didn't download: this PC doesn't trust GitHub's certificate. Security software that inspects HTTPS can cause this. Open https://github.com in Edge on this PC: if it warns about the certificate, that's the cause. Then choose 'Set up the engine again' from the tray icon." Red; return $false }
+    Say "The speech model didn't download. Check the internet connection, then choose 'Set up the engine again' from the tray icon." Red; return $false
+  }
   Say "The engine is ready." Green
   return $true
 }
