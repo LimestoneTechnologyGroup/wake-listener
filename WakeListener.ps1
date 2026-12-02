@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.12.0"
+$Version = "6.13.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -266,6 +266,21 @@ function Get-MeetingWord($meetings, $next, [datetime]$now) {
   if ($list.Count -gt 1) { $word += " (+" + ($list.Count - 1) + ")" }
   return $word
 }
+# Your High to-dos, always at the top whatever you chose to show (Zack, 2 Dec: Smokey reminds you of anything
+# high priority every time). The button's line: the first one, and how many more; empty when there are none.
+function Get-HighWord($high) {
+  $list = @($high | Where-Object { $_ })
+  if (-not $list.Count) { return "" }
+  $word = "High: " + ([string]$list[0].title -replace "\s+", " ").Trim() + $(if ($list[0].overdue) { " (late)" } else { "" })
+  if ($list.Count -gt 1) { $word += " (+" + ($list.Count - 1) + ")" }
+  return $word
+}
+# The larger view's first section: each High to-do, "(late)" where it is. Nothing when there are none.
+function Get-HighLines($high) {
+  $list = @($high | Where-Object { $_ })
+  if (-not $list.Count) { return @() }
+  return @("#High priority ($($list.Count))") + @($list | ForEach-Object { ([string]$_.title -replace "\s+", " ").Trim() + $(if ($_.overdue) { " (late)" } else { "" }) })
+}
 
 # The floating button's form: "full"; "mini" when hidden while a call is on (a small chip stays, the way back, with
 # the microphone button); "hidden" when hidden and nothing is running (the tray icon brings it back).
@@ -328,6 +343,13 @@ if ($Test) {
   $cases += ,@("meetings: none", ((Get-MeetingLines @() $null $at) -join "|"), "#Meetings|Nothing else on your calendar.")
   $cases += ,@("meetings: the button's line", (Get-MeetingWord $three $null $at), "Now: Standup (+2)")
   $cases += ,@("meetings: the button's line, later", (Get-MeetingWord $later $null $at), "Next: Demo Thu 9:00 AM")
+  $high = @([pscustomobject]@{ title = "Send the Knox SOW"; overdue = $true }, [pscustomobject]@{ title = "Call about Sambo's Nuts"; overdue = $false })
+  $cases += ,@("high: the button's line", (Get-HighWord $high), "High: Send the Knox SOW (late) (+1)")
+  $cases += ,@("high: one", (Get-HighWord @($high[1])), "High: Call about Sambo's Nuts")
+  $cases += ,@("high: none, nothing said", (Get-HighWord @()), "")
+  $cases += ,@("high: an older Project Check-in sends none", (Get-HighWord $null), "")
+  $cases += ,@("high: the larger view", ((Get-HighLines $high) -join "|"), "#High priority (2)|Send the Knox SOW (late)|Call about Sambo's Nuts")
+  $cases += ,@("high: the larger view, none", ((Get-HighLines @()) -join "|"), "")
   foreach ($c in $cases) {
     $good = $c[1] -ceq $c[2]
     "{0,-8} {1}{2}" -f $(if ($good) { "ok" } else { "WRONG" }), $c[0], $(if ($good) { "" } else { "`n         got:      " + $c[1] + "`n         expected: " + $c[2] })
@@ -847,9 +869,9 @@ function Step-Monitor {
 }
 function Get-GlanceLine {
   $shown = Get-Shown
-  if (-not $shown.Count) { return "" }
-  if (-not $script:glance) { return $script:glanceProblem }
+  if (-not $script:glance) { return $(if ($shown.Count) { $script:glanceProblem } else { "" }) }
   $g = $script:glance; $parts = @()
+  $h = Get-HighWord $g.high; if ($h) { $parts += $h }
   if ($shown -contains "due") { $parts += $(if ($g.dueToday) { "$($g.dueToday) due today" + $(if ($g.overdue) { " ($($g.overdue) late)" } else { "" }) } else { "Nothing due today" }) }
   if ($shown -contains "kitchen") { $parts += "Kitchen $($g.kitchen)" }
   if ($shown -contains "next") { $m = Get-MeetingWord $g.meetings $g.nextMeeting (Get-Date); if ($m) { $parts += $m } }
@@ -864,7 +886,7 @@ function Get-GlanceDetails {
     $why = if ($script:glanceProblem) { $script:glanceProblem } else { "Reading your day..." }
     return "#Your day`n" + $why
   }
-  $g = $script:glance; $out = @()
+  $g = $script:glance; $out = @(Get-HighLines $g.high)
   if ($shown -contains "due") {
     $out += "#Due today (" + $g.dueToday + $(if ($g.overdue) { ", $($g.overdue) late" } else { "" }) + ")"
     if ($g.today -and @($g.today).Count) { foreach ($t in @($g.today)) { $out += ($t.title + $(if ($t.overdue) { " (late)" } else { "" })) } } else { $out += "Nothing due today." }
