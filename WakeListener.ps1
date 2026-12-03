@@ -376,6 +376,9 @@ function Get-LiveView($live, [bool]$busy) {
   $more = if ($on.Count -gt 1) { ", and $($on.Count - 1) more" } else { "" }
   return @{ Notice = ("Meeting on: " + [string]$first.title + " (" + [string]$first.count + " in)" + $more + ". Click to join."); Kind = "meeting"; Url = [string]$first.url; Lines = $lines }
 }
+# The meeting window's title: "On a call · Assistant · <title> · Meeting" while in it, "Left the meeting · Assistant · …" once Leave is pressed.
+function Test-InMeetingTitle([string]$t) { return ($t -like "*· Meeting") -and -not (Test-LeftMeetingTitle $t) }
+function Test-LeftMeetingTitle([string]$t) { return $t -like "Left the meeting · Assistant ·*" }
 function Test-VideoShown([bool]$ringing, [bool]$inMeeting) {
   return (-not $ringing) -and (-not $inMeeting)
 }
@@ -474,6 +477,10 @@ if ($Test) {
   $cases += ,@("live: no strip while in a meeting or ringing", (Get-LiveView $onNow $true).Notice, "")
   $none = Get-LiveView $null $false
   $cases += ,@("live: nothing on", ("[" + $none.Notice + "]" + @($none.Lines).Count + (Get-LiveView @() $false).Kind), "[]0")
+  $cases += ,@("leave: in a meeting", [string](Test-InMeetingTitle "On a call · Assistant · TRAMS meeting · Meeting"), "True")
+  $cases += ,@("leave: left, not in a meeting", [string](Test-InMeetingTitle "Left the meeting · Assistant · TRAMS meeting · Meeting"), "False")
+  $cases += ,@("leave: left closes the window", [string](Test-LeftMeetingTitle "Left the meeting · Assistant · TRAMS meeting · Meeting"), "True")
+  $cases += ,@("leave: Smokey's own window stays", [string](Test-LeftMeetingTitle "Assistant · Ask"), "False")
   $cases += ,@("video: the camera button, idle", [string](Test-VideoShown $false $false), "True")
   $cases += ,@("video: no camera button while ringing", [string](Test-VideoShown $true $false), "False")
   $cases += ,@("video: no camera button in a meeting", [string](Test-VideoShown $false $true), "False")
@@ -1699,7 +1706,12 @@ while (-not $script:quit) {
     $open = (Test-AssistantOpen) -or (((Get-Date) - $last).TotalSeconds -lt $GraceSecs)
     $openTitle = [WakeListenerWindows.Browser]::TitleOf([WakeListenerWindows.Browser]::Find($AssistantTitle))
     $script:onCall = $open -and ($openTitle -like "On a call*")
-    $script:inMeeting = $open -and ($openTitle -like "*· Meeting")
+    $script:inMeeting = $open -and (Test-InMeetingTitle $openTitle)
+    # Leave pressed in the meeting window: it closes (the page closes itself too when it can), and the button goes back to idle.
+    if (Test-LeftMeetingTitle $openTitle) {
+      $lw = [WakeListenerWindows.Browser]::Find($AssistantTitle)
+      if ($lw -ne [IntPtr]::Zero) { [void][WakeListenerWindows.Browser]::Close($lw); Say "Left the meeting: its window closed." Gray }
+    }
     if ($open -and -not $handedOver) {
       $handedOver = $true
       Stop-Listening
