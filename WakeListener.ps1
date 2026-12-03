@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.18.2"
+$Version = "6.18.3"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -292,6 +292,8 @@ function Get-RingWord($ring) {
   if (-not $ring) { return "" }
   return ([string]$ring.from + " is calling")
 }
+# What the ringer asks out loud before listening for yes or no: nothing, ever (6.18.3). Only a click answers.
+function Get-RingPrompt { return "" }
 function Get-RingQuestion($ring) {
   if (-not $ring) { return "" }
   $first = ([string]$ring.from -split " ")[0]
@@ -449,6 +451,7 @@ if ($Test) {
   $peyton = [pscustomobject]@{ id = "r1"; from = "Peyton Hall"; title = "Call with Zack and Peyton"; code = "abc-defg-hij"; url = "https://project-checkin.dev.limestonetg.com/meet/abc-defg-hij?answer=r1&app=1" }
   $knox = [pscustomobject]@{ id = "r2"; from = "Caleb Stone"; title = "Knox Budget meeting"; code = "abc-defg-hik" }
   $cases += ,@("ring: the button's word", (Get-RingWord $peyton), "Peyton Hall is calling")
+  $cases += ,@("ring: never asks or listens, so only a click answers", "[$(Get-RingPrompt)]", "[]")
   $cases += ,@("ring: what Smokey asks", (Get-RingQuestion $peyton), "Peyton is calling. Do you want to answer?")
   $cases += ,@("ring: what Smokey asks, a project meeting", (Get-RingQuestion $knox), "Caleb is calling about Knox Budget meeting. Do you want to answer?")
   $cases += ,@("ring: a new call rings", (Get-NewRing @($peyton, $knox) @{}).id, "r1")
@@ -1066,8 +1069,9 @@ function Step-Monitor {
   $script:monitorTask = $web.DownloadStringTaskAsync($MonitorUrl)
 }
 # Meeting calls: Project Check-in rings this person's Smokey. Asked every 4 seconds while connected (the same key).
-# A call rings here once: the ring, then Smokey asks out loud whether to answer and listens for yes or no; Answer
-# and Decline on the button work the whole time. Answering opens the meeting in its own app window. A call answered
+# A call rings here once: the ring only. It's answered only by a click on Answer (6.18.3: no spoken yes, which heard
+# yes in background noise and the ring itself and answered GROZA with nobody there; no answering by itself), and
+# otherwise rings until Project Check-in gives up and it's a missed call. Answering opens the meeting in its own app window. A call answered
 # in a browser, declined there or given up stops ringing here too (a missed call goes into Smokey's chat).
 $Site = $Url -replace "/assistant.*$", ""
 $CallsUrl = $Site + "/api/teams/messages/intake/calls"
@@ -1127,16 +1131,6 @@ function Step-Calls {
     }
     $a.Dispose()
   }
-  if ($script:ring -and $script:autoAt -and (Get-Date) -ge $script:autoAt) {
-    $script:autoAt = $null
-    Say "This PC answers calls by itself: answering." Green
-    Send-RingAnswer $true $true
-  }
-  if ($script:ring -and $script:ringer) {
-    $heard = $script:ringer.Heard
-    if ($heard) { Say ("Heard: " + $(if ($heard -eq "answer") { "answer" } else { "decline" }) + ".") DarkGray; Send-RingAnswer ($heard -eq "answer") }
-    elseif ($script:ringer.Problem -and -not $script:ringProblemSaid) { $script:ringProblemSaid = $true; Say ("Couldn't listen for yes or no (" + $script:ringer.Problem + "): use Answer or Decline on the button.") DarkYellow }
-  }
   if ($script:callsTask -or ((Get-Date) - $script:callsAt).TotalSeconds -lt 4) { return }
   $key = Get-Key
   if (-not $key) { return }
@@ -1149,12 +1143,11 @@ function Step-Calls {
 }
 function Start-Ring($r) {
   $script:ring = $r; $script:ringProblemSaid = $false; $script:ringsHandled[[string]$r.id] = $true
-  Say ("Call from " + $r.from + ": " + $r.title + ". Answer or Decline on the button, or say yes or no.") Cyan
+  Say ("Call from " + $r.from + ": " + $r.title + ". Answer or Decline on the button; unanswered, it becomes a missed call.") Cyan
   if (-not $script:ringer) { $script:ringer = New-Object WakeUi.Ringer }
-  # A room PC answers by itself after one ring (no question); otherwise while Smokey is talking it only rings.
-  $script:autoAt = if (Test-AutoAnswer (Get-AutoAnswer) ([bool]($script:assistantOpen -and $script:inMeeting))) { (Get-Date).AddSeconds(4) } else { $null }
-  $q = if ($script:assistantOpen -or $script:autoAt) { "" } else { Get-RingQuestion $r }
-  try { $script:ringer.Start($q, $RingSound) } catch { Say ("Couldn't ring: " + (Why $_)) DarkYellow }
+  # Only the ring: no question and no listening (an empty question never listens), and never answered by itself.
+  $script:autoAt = $null
+  try { $script:ringer.Start((Get-RingPrompt), $RingSound) } catch { Say ("Couldn't ring: " + (Why $_)) DarkYellow }
 }
 function Stop-Ring {
   if ($script:ringer) { try { $script:ringer.Stop() } catch { } }
