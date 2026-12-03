@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.17.0"
+$Version = "6.18.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -334,12 +334,22 @@ function Get-CleanDeviceName([string]$name, [string]$pc) {
   if ($n) { return $n } else { return $pc }
 }
 function Get-DeviceName { return Get-CleanDeviceName (Get-Setting "device-name") $env:COMPUTERNAME }
-function Get-AutoAnswer { return (Get-Setting "auto-answer") -eq "yes" }
+# "Make this a meeting space": the space (id and name) this PC sits ready in. It joins that space's call by itself
+# whenever someone is in it, leaves when they've all gone, and answers calls to it by itself (it's in a room).
+function Get-MeetingSpace { $id = Get-Setting "meeting-space"; if ($id -match '^sp-[a-z0-9]{8}$') { return $id } else { return "" } }
+function Get-AutoAnswer { return [bool](Get-MeetingSpace) }
 # Said on every ask, so pickers list this PC while it's on, and a call to this PC rings here only.
 function Set-DeviceHeaders($headers) {
   $headers["X-Device-Id"] = Get-DeviceId
   $headers["X-Device-Name"] = [Uri]::EscapeDataString((Get-DeviceName))
   $headers["X-Auto-Answer"] = $(if (Get-AutoAnswer) { "1" } else { "0" })
+  $sp = Get-MeetingSpace
+  if ($sp) { $headers["X-Meeting-Space"] = $sp }
+}
+# The space's call to join now (Project Check-in says so while someone is in it and this PC isn't): once, not on
+# top of a meeting or a ringing call, and not again within a minute while the window opens.
+function Test-SpaceJoin($space, [bool]$busy, [datetime]$lastOpened, [datetime]$now) {
+  return [bool]($space -and $space.url -and -not $busy -and ($now - $lastOpened).TotalSeconds -ge 60)
 }
 # The meeting page keeps this PC's camera, mic and speaker by its name; auto opens a room's call with both on.
 function Add-MeetingDevice([string]$u, [string]$name, [bool]$auto) {
@@ -481,6 +491,12 @@ if ($Test) {
   $cases += ,@("leave: left, not in a meeting", [string](Test-InMeetingTitle "Left the meeting · Assistant · TRAMS meeting · Meeting"), "False")
   $cases += ,@("leave: left closes the window", [string](Test-LeftMeetingTitle "Left the meeting · Assistant · TRAMS meeting · Meeting"), "True")
   $cases += ,@("leave: Smokey's own window stays", [string](Test-LeftMeetingTitle "Assistant · Ask"), "False")
+  $spaceCall = [pscustomobject]@{ id = "sp-1a2b3c4d"; name = "General"; url = "$site/meet/abc-defg-hij?app=1&room=conf-room-1a2b3c&auto=1" }
+  $cases += ,@("space: someone's in, join", [string](Test-SpaceJoin $spaceCall $false ([datetime]::MinValue) (Get-Date)), "True")
+  $cases += ,@("space: not on top of a meeting or a ring", [string](Test-SpaceJoin $spaceCall $true ([datetime]::MinValue) (Get-Date)), "False")
+  $cases += ,@("space: not twice while the window opens", [string](Test-SpaceJoin $spaceCall $false (Get-Date).AddSeconds(-20) (Get-Date)), "False")
+  $cases += ,@("space: nothing to join", [string](Test-SpaceJoin $null $false ([datetime]::MinValue) (Get-Date)), "False")
+  $cases += ,@("space: its address opens", [string](Test-MeetingUrl (Add-MeetingDevice $spaceCall.url "Conference Room PC" $false) $site), "True")
   $cases += ,@("video: the camera button, idle", [string](Test-VideoShown $false $false), "True")
   $cases += ,@("video: no camera button while ringing", [string](Test-VideoShown $true $false), "False")
   $cases += ,@("video: no camera button in a meeting", [string](Test-VideoShown $false $true), "False")
@@ -1033,7 +1049,7 @@ $Site = $Url -replace "/assistant.*$", ""
 $CallsUrl = $Site + "/api/teams/messages/intake/calls"
 $MeetUrl = $Site + "/api/teams/messages/intake/meet"
 $script:startedHandled = @{}
-$script:live = @(); $script:liveUrl = ""
+$script:live = @(); $script:liveUrl = ""; $script:spaceOpenedAt = [datetime]::MinValue
 $RingSound = Join-Path $env:WINDIR "Media\Ring05.wav"
 $script:ring = $null; $script:ringsHandled = @{}; $script:callsAt = [datetime]::MinValue; $script:callsTask = $null
 $script:answerTask = $null; $script:answerOpen = $false; $script:answerUrl = ""; $script:ringer = $null
@@ -1050,6 +1066,14 @@ function Step-Calls {
           Stop-Ring
         }
         if (-not $script:ring) { $new = Get-NewRing $list $script:ringsHandled; if ($new) { Start-Ring $new } }
+      }
+      # This PC is a meeting space and someone is in it: join, as the room, with camera and mic on.
+      $sp = $null
+      try { $sp = ($t.Result | ConvertFrom-Json).space } catch { }
+      if (Test-SpaceJoin $sp ([bool]$script:ring -or [bool]$script:inMeeting) $script:spaceOpenedAt (Get-Date)) {
+        $script:spaceOpenedAt = Get-Date
+        Say ("Someone is in " + [string]$sp.name + ": this PC is joining.") Green
+        Open-Meeting ([string]$sp.url)
       }
       # Team meetings on now, for the "Meeting on" strip and the larger view.
       try { $script:live = @(($t.Result | ConvertFrom-Json).live) } catch { }
@@ -1625,14 +1649,45 @@ $deviceItem.add_Click({
   if ($n -and $n.Trim()) { $clean = Get-CleanDeviceName $n $env:COMPUTERNAME; Set-Setting "device-name" $clean; $deviceItem.Text = "This PC's name for calls: $clean..."; Say "This PC is called $clean for calls now." DarkGray }
 })
 $script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count - 2, $deviceItem) | Out-Null
-$autoItem = New-Object System.Windows.Forms.MenuItem("Answer calls by itself (a room PC)")
-$autoItem.Checked = Get-AutoAnswer
-$autoItem.add_Click({
-  $on = -not $autoItem.Checked; $autoItem.Checked = $on
-  Set-Setting "auto-answer" $(if ($on) { "yes" } else { "no" })
-  Say $(if ($on) { "This PC answers calls by itself now, after one ring, with camera and mic on." } else { "This PC rings and waits for you to answer." }) DarkGray
-})
-$script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count - 2, $autoItem) | Out-Null
+# "Make this a meeting space" (it replaced "Answer calls by itself"): pick one of the team's spaces, read from
+# Project Check-in when the menu opens. The PC then sits ready in it: joins when anyone does, leaves when they go.
+$spaceItem = New-Object System.Windows.Forms.MenuItem("Make this a meeting space")
+function Set-MeetingSpace([string]$id, [string]$name) {
+  Set-Setting "meeting-space" $id; Set-Setting "meeting-space-name" $name
+  Say $(if ($id) { "This PC is the $name meeting space now: it joins whenever someone is in $name, with camera and mic on, and leaves when they go. Calls to it are answered by itself." } else { "This PC isn't a meeting space now. Calls to it ring and wait for you." }) DarkGray
+}
+function Update-SpaceMenu([bool]$fetch = $true) {
+  $spaceItem.MenuItems.Clear()
+  $current = Get-MeetingSpace
+  $none = New-Object System.Windows.Forms.MenuItem("Not a meeting space")
+  $none.RadioCheck = $true; $none.Checked = -not $current
+  $none.add_Click({ Set-MeetingSpace "" "" })
+  $spaceItem.MenuItems.Add($none) | Out-Null
+  $key = Get-Key
+  $spaces = @()
+  if ($key -and $fetch) {
+    $headers = @{ Authorization = "Bearer $key"; "User-Agent" = "WakeListener" }
+    Set-DeviceHeaders $headers
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $spaces = @((Invoke-RestMethod -Uri $MeetUrl -Headers $headers -TimeoutSec 5).spaces | Where-Object { $_ -and $_.id }) } catch { }
+  }
+  if (-not $spaces.Count -and $current) { $spaces = @([pscustomobject]@{ id = $current; name = (Get-Setting "meeting-space-name") }) }
+  foreach ($sp in $spaces) {
+    $item = New-Object System.Windows.Forms.MenuItem([string]$sp.name)
+    $item.RadioCheck = $true; $item.Checked = ([string]$sp.id -eq $current)
+    $item.Tag = "$($sp.id)|$($sp.name)"
+    $item.add_Click({ param($sender) $parts = ([string]$sender.Tag).Split("|", 2); Set-MeetingSpace $parts[0] $parts[1] })
+    $spaceItem.MenuItems.Add($item) | Out-Null
+  }
+  if (-not $spaces.Count) {
+    $why = New-Object System.Windows.Forms.MenuItem($(if ($key) { "Couldn't read the spaces just now" } else { "Connect to Project Check-in first" }))
+    $why.Enabled = $false
+    $spaceItem.MenuItems.Add($why) | Out-Null
+  }
+}
+# At start, from what was saved (no wait on the network); read afresh each time the menu opens.
+Update-SpaceMenu $false
+$spaceItem.add_Popup({ Update-SpaceMenu })
+$script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count - 2, $spaceItem) | Out-Null
 
 # The version, at the top of the menu (the tray icon's and Floating Smokey's).
 $versionItem = New-Object System.Windows.Forms.MenuItem("Wake listener $Version")
