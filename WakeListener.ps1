@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.18.1"
+$Version = "6.18.2"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -393,6 +393,10 @@ function Get-LiveView($live, [bool]$busy) {
 # The meeting window's title: "On a call · Assistant · <title> · Meeting" while in it, "Left the meeting · Assistant · …" once Leave is pressed.
 function Test-InMeetingTitle([string]$t) { return ($t -like "*· Meeting") -and -not (Test-LeftMeetingTitle $t) }
 function Test-LeftMeetingTitle([string]$t) { return $t -like "Left the meeting · Assistant ·*" }
+# A meeting-space PC's window is full screen and on top, unless someone chose Exit full screen in it ("… · Windowed · Meeting").
+function Test-WindowedTitle([string]$t) { return $t -like "*· Windowed · Meeting" }
+# The window covers its whole screen exactly (browser full screen: no title bar, no taskbar). Both "x,y,width,height".
+function Test-FillsScreen([string]$window, [string]$screen) { return [bool]$window -and $window -eq $screen }
 function Test-VideoShown([bool]$ringing, [bool]$inMeeting) {
   return (-not $ringing) -and (-not $inMeeting)
 }
@@ -496,6 +500,8 @@ if ($Test) {
   $cases += ,@("leave: left closes the window", [string](Test-LeftMeetingTitle "Left the meeting · Assistant · TRAMS meeting · Meeting"), "True")
   $cases += ,@("leave: Smokey's own window stays", [string](Test-LeftMeetingTitle "Assistant · Ask"), "False")
   $spaceCall = [pscustomobject]@{ id = "sp-1a2b3c4d"; name = "General"; url = "$site/meet/abc-defg-hij?app=1&room=conf-room-1a2b3c&auto=1" }
+  $cases += ,@("space: full screen unless Exit full screen", "$(Test-WindowedTitle 'On a call · Assistant · General · Meeting') $(Test-WindowedTitle 'On a call · Assistant · General · Windowed · Meeting')", "False True")
+  $cases += ,@("space: full screen covers the screen exactly", "$(Test-FillsScreen '0,0,1920,1080' '0,0,1920,1080') $(Test-FillsScreen '-8,-8,1936,1048' '0,0,1920,1080') $(Test-FillsScreen '' '')", "True False False")
   $cases += ,@("space: never rings or answers", "$(Test-TakesCalls 'sp-1a2b3c4d') $(Get-AutoAnswer)", "False False")
   $cases += ,@("space: Not a meeting space takes calls again", [string](Test-TakesCalls ''), "True")
   $cases += ,@("space: someone's in, join", [string](Test-SpaceJoin $spaceCall $false ([datetime]::MinValue) (Get-Date)), "True")
@@ -731,6 +737,18 @@ namespace WakeListenerWindows {
     /// <summary>Asks the window to close (WM_CLOSE), as its X does: no focus needed, works while it's hidden.</summary>
     public static bool Close(IntPtr w) { return w != IntPtr.Zero && IsWindow(w) && PostMessage(w, 0x0010, IntPtr.Zero, IntPtr.Zero); }
     public static bool Reveal(IntPtr w) { if (w == IntPtr.Zero) return false; ShowWindow(w, IsIconic(w) ? 9 : 5); return SetForegroundWindow(w); }
+    public static void Maximize(IntPtr w) { if (w != IntPtr.Zero) ShowWindow(w, 3); }
+    [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
+    /// <summary>Brings the window to the front and presses F11 in it: the browser's own full screen (in or out).</summary>
+    public static bool FullScreenKey(IntPtr w) {
+      if (w == IntPtr.Zero || !IsWindow(w)) return false;
+      keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+      if (IsIconic(w)) ShowWindow(w, 9);
+      if (!SetForegroundWindow(w)) return false;
+      System.Threading.Thread.Sleep(150);
+      keybd_event(0x7A, 0, 0, UIntPtr.Zero); keybd_event(0x7A, 0, 2, UIntPtr.Zero);
+      return true;
+    }
     public static bool HasWindow(string titlePart) {
       bool found = false;
       EnumWindows((w, p) => {
@@ -1079,7 +1097,7 @@ function Step-Calls {
       if (Test-SpaceJoin $sp ([bool]$script:ring -or [bool]$script:inMeeting) $script:spaceOpenedAt (Get-Date)) {
         $script:spaceOpenedAt = Get-Date
         Say ("Someone is in " + [string]$sp.name + ": this PC is joining.") Green
-        Open-Meeting ([string]$sp.url)
+        Open-Meeting ([string]$sp.url) $false $true
       }
       # Team meetings on now, for the "Meeting on" strip and the larger view.
       try { $script:live = @(($t.Result | ConvertFrom-Json).live) } catch { }
@@ -1196,15 +1214,42 @@ function Stop-Meeting {
 }
 # The meeting, in its own app window (larger than Smokey's phone-sized one). Its title starts "On a call · Assistant",
 # so the listener treats it as a call: the phrase is ignored and the button shows In a meeting.
-function Open-Meeting([string]$u, [bool]$auto = $false) {
+function Open-Meeting([string]$u, [bool]$auto = $false, [bool]$space = $false) {
   if (-not (Test-MeetingUrl $u $Site)) { Say "That call's meeting link didn't look right, so it wasn't opened." DarkYellow; return }
   $u = Add-MeetingDevice $u (Get-DeviceName) $auto
   if ($env:WAKE_LISTENER_FAKE_MIC) { Write-Host "(test run: the meeting would open now)"; return }
   $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
   $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-  if ($Browser -eq "edge-app" -and $edge) { Start-Process $edge @("--app=$u", "--window-size=1200,800") }
-  elseif ($Browser -eq "chrome-app" -and $chrome) { Start-Process $chrome @("--app=$u", "--window-size=1200,800") }
+  # A meeting space's window opens full screen; the listener keeps it so (Update-SpaceWindow), as Edge may ignore the flag when it's already running.
+  $size = if ($space) { "--start-fullscreen" } else { "--window-size=1200,800" }
+  if ($Browser -eq "edge-app" -and $edge) { Start-Process $edge @("--app=$u", $size) }
+  elseif ($Browser -eq "chrome-app" -and $chrome) { Start-Process $chrome @("--app=$u", $size) }
   else { Start-Process $u }
+}
+# A meeting-space PC's meeting window: maximized, full screen (F11 if the flag didn't take, three tries a window at most, so it never
+# fights someone) and above other windows. Exit full screen in the meeting ("· Windowed" in its title) undoes both until Full screen.
+$script:spaceWin = [IntPtr]::Zero; $script:spaceTries = 0; $script:spaceNextTry = [datetime]::MinValue; $script:spaceWindowed = $false; $script:spaceOnTop = $false
+function Update-SpaceWindow([IntPtr]$w, [string]$title) {
+  if ($w -eq [IntPtr]::Zero) { $script:spaceWin = [IntPtr]::Zero; return }
+  if ($w -ne $script:spaceWin) { $script:spaceWin = $w; $script:spaceTries = 0; $script:spaceNextTry = (Get-Date).AddSeconds(2); $script:spaceWindowed = $false; $script:spaceOnTop = $false }
+  $screen = try { $b = [System.Windows.Forms.Screen]::FromHandle($w).Bounds; "$($b.X),$($b.Y),$($b.Width),$($b.Height)" } catch { "" }
+  $full = Test-FillsScreen ([WakeListenerWindows.Browser]::Bounds($w)) $screen
+  if (Test-WindowedTitle $title) {
+    if (-not $script:spaceWindowed) {
+      $script:spaceWindowed = $true
+      [WakeListenerWindows.Browser]::OnTop($w, $false); $script:spaceOnTop = $false
+      if ($full) { [void][WakeListenerWindows.Browser]::FullScreenKey($w) }
+      Say "The meeting space's window left full screen." Gray
+    }
+    return
+  }
+  if ($script:spaceWindowed) { $script:spaceWindowed = $false; $script:spaceTries = 0; $script:spaceNextTry = Get-Date }
+  if (-not $script:spaceOnTop) { [WakeListenerWindows.Browser]::OnTop($w, $true); $script:spaceOnTop = $true }
+  if (-not $full -and $script:spaceTries -lt 3 -and (Get-Date) -ge $script:spaceNextTry) {
+    $script:spaceTries++; $script:spaceNextTry = (Get-Date).AddSeconds(3)
+    if (-not [WakeListenerWindows.Browser]::Maximized($w)) { [WakeListenerWindows.Browser]::Maximize($w) }
+    if ([WakeListenerWindows.Browser]::FullScreenKey($w)) { Say "The meeting space's window is going full screen." Gray }
+  }
 }
 function Get-GlanceLine {
   $shown = Get-Shown
@@ -1768,6 +1813,11 @@ while (-not $script:quit) {
     $openTitle = [WakeListenerWindows.Browser]::TitleOf([WakeListenerWindows.Browser]::Find($AssistantTitle))
     $script:onCall = $open -and ($openTitle -like "On a call*")
     $script:inMeeting = $open -and (Test-InMeetingTitle $openTitle)
+    # A meeting-space PC's meeting is its space: full screen and on top (it only joins its space; it takes no calls).
+    if ($script:inMeeting -and (Get-MeetingSpace)) {
+      $mw = [WakeListenerWindows.Browser]::Find(" · Meeting")
+      try { Update-SpaceWindow $mw ([WakeListenerWindows.Browser]::TitleOf($mw)) } catch { }
+    } elseif ($script:spaceWin -ne [IntPtr]::Zero) { $script:spaceWin = [IntPtr]::Zero }
     # Leave pressed in the meeting window: it closes (the page closes itself too when it can), and the button goes back to idle.
     if (Test-LeftMeetingTitle $openTitle) {
       $lw = [WakeListenerWindows.Browser]::Find($AssistantTitle)
