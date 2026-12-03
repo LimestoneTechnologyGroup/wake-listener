@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.14.0"
+$Version = "6.15.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -303,6 +303,31 @@ function Get-NewRing($ringing, $handled) {
   foreach ($r in @($ringing)) { if ($r -and $r.id -and -not $handled.ContainsKey([string]$r.id)) { return $r } }
   return $null
 }
+# The Video call picker's answer: "call|id,id" rings those teammates, "new" is a meeting on its own, anything else is cancelled.
+function Get-PickResult([string]$answer) {
+  if ($answer -eq "new") { return @{ kind = "new"; ids = @() } }
+  if ($answer -like "call|*") {
+    $ids = @($answer.Substring(5) -split "," | Where-Object { $_ -match '^[A-Za-z0-9._-]{1,80}$' })
+    if ($ids.Count) { return @{ kind = "call"; ids = $ids } }
+  }
+  return @{ kind = "cancel"; ids = @() }
+}
+# What the window says once a call from the button has started.
+function Get-StartedWords($r) {
+  $who = @($r.ringing | Where-Object { $_ })
+  if (-not $who.Count) { return "Started a new meeting: it opens in a moment. Nobody has been rung." }
+  $names = if ($who.Count -gt 1) { (($who[0..($who.Count - 2)]) -join ", ") + " and " + $who[-1] } else { [string]$who[0] }
+  return "Ringing $names" + ": the meeting opens in a moment."
+}
+# A meeting Smokey started for you by voice or chat ("call Peyton") that hasn't opened here yet.
+function Get-NewStarted($started, $handled) {
+  foreach ($m in @($started)) { if ($m -and $m.id -and -not $handled.ContainsKey([string]$m.id)) { return $m } }
+  return $null
+}
+# The camera button shows unless a call rings or a meeting is already open.
+function Test-VideoShown([bool]$ringing, [bool]$inMeeting) {
+  return (-not $ringing) -and (-not $inMeeting)
+}
 # Only an https meeting page on the app's own site opens.
 function Test-MeetingUrl([string]$u, [string]$site) {
   return ($u -match '^https://[^\s/]+/meet/[a-z]{3}-[a-z]{4}-[a-z]{3}(\?\S*)?$') -and $u.StartsWith($site + "/")
@@ -362,6 +387,22 @@ if ($Test) {
   $cases += ,@("ring: the meeting opens", [string](Test-MeetingUrl $peyton.url $site), "True")
   $cases += ,@("ring: never another site", [string](Test-MeetingUrl "https://evil.example/meet/abc-defg-hij" $site), "False")
   $cases += ,@("ring: never another page", [string](Test-MeetingUrl "$site/settings" $site), "False")
+  $cases += ,@("video: picked two to ring", ((Get-PickResult "call|peyton-hall,caleb-stone").ids -join ","), "peyton-hall,caleb-stone")
+  $cases += ,@("video: a call", (Get-PickResult "call|peyton-hall").kind, "call")
+  $cases += ,@("video: new meeting", (Get-PickResult "new").kind, "new")
+  $cases += ,@("video: closed the picker", (Get-PickResult "cancel").kind, "cancel")
+  $cases += ,@("video: Call with nobody ticked is no call", (Get-PickResult "call|").kind, "cancel")
+  $cases += ,@("video: a strange id is never sent", ((Get-PickResult "call|peyton-hall,../x y").ids -join ","), "peyton-hall")
+  $cases += ,@("video: ringing two", (Get-StartedWords ([pscustomobject]@{ ringing = @("Peyton Hall", "Caleb Stone") })), "Ringing Peyton Hall and Caleb Stone: the meeting opens in a moment.")
+  $cases += ,@("video: ringing three", (Get-StartedWords ([pscustomobject]@{ ringing = @("A", "B", "C") })), "Ringing A, B and C: the meeting opens in a moment.")
+  $cases += ,@("video: a meeting on its own", (Get-StartedWords ([pscustomobject]@{ ringing = @() })), "Started a new meeting: it opens in a moment. Nobody has been rung.")
+  $smokeyStarted = [pscustomobject]@{ id = "m:abc-defg-hij"; title = "Call with Zack and Peyton"; ringing = "Peyton Hall"; url = "$site/meet/abc-defg-hij?app=1" }
+  $cases += ,@("video: a meeting Smokey started opens", (Get-NewStarted @($smokeyStarted) @{}).id, "m:abc-defg-hij")
+  $cases += ,@("video: and only once", [string](Get-NewStarted @($smokeyStarted) @{ "m:abc-defg-hij" = $true }), "")
+  $cases += ,@("video: its address opens", [string](Test-MeetingUrl $smokeyStarted.url $site), "True")
+  $cases += ,@("video: the camera button, idle", [string](Test-VideoShown $false $false), "True")
+  $cases += ,@("video: no camera button while ringing", [string](Test-VideoShown $true $false), "False")
+  $cases += ,@("video: no camera button in a meeting", [string](Test-VideoShown $false $true), "False")
   $cases += ,@("mic: muted on a call stays muted", (Get-MicStep $true $true), "none")
   $cases += ,@("mic: call over, unmute", (Get-MicStep $true $false), "unmute")
   $cases += ,@("mic: not muted, nothing to do", (Get-MicStep $false $false), "none")
@@ -909,6 +950,8 @@ function Step-Monitor {
 # in a browser, declined there or given up stops ringing here too (a missed call goes into Smokey's chat).
 $Site = $Url -replace "/assistant.*$", ""
 $CallsUrl = $Site + "/api/teams/messages/intake/calls"
+$MeetUrl = $Site + "/api/teams/messages/intake/meet"
+$script:startedHandled = @{}
 $RingSound = Join-Path $env:WINDIR "Media\Ring05.wav"
 $script:ring = $null; $script:ringsHandled = @{}; $script:callsAt = [datetime]::MinValue; $script:callsTask = $null
 $script:answerTask = $null; $script:answerOpen = $false; $script:answerUrl = ""; $script:ringer = $null
@@ -925,6 +968,16 @@ function Step-Calls {
           Stop-Ring
         }
         if (-not $script:ring) { $new = Get-NewRing $list $script:ringsHandled; if ($new) { Start-Ring $new } }
+      }
+      # A meeting Smokey started for him ("call Peyton" by voice or in chat): it opens here, once.
+      $started = $null
+      try { $started = @(($t.Result | ConvertFrom-Json).started) } catch { }
+      $m = if ($started -and -not $script:ring -and -not $script:inMeeting) { Get-NewStarted $started $script:startedHandled } else { $null }
+      if ($m) {
+        $script:startedHandled[[string]$m.id] = $true
+        Say ("Smokey started your call" + $(if ($m.ringing) { " with " + $m.ringing } else { "" }) + ": opening the meeting.") Green
+        Open-Meeting ([string]$m.url)
+        Send-Opened ([string]$m.id)
       }
     }
     $t.Dispose()
@@ -979,6 +1032,34 @@ function Send-RingAnswer([bool]$yes) {
   $web.Headers["Authorization"] = "Bearer $key"; $web.Headers["User-Agent"] = "WakeListener"; $web.Headers["Content-Type"] = "application/json"; $web.Encoding = [Text.Encoding]::UTF8
   $body = @{ id = [string]$r.id; answer = $yes } | ConvertTo-Json -Compress
   $script:answerTask = $web.UploadStringTaskAsync($CallsUrl, "POST", $body)
+}
+# Tells Project Check-in a meeting Smokey started has opened here, so it isn't offered again.
+function Send-Opened([string]$id) {
+  $key = Get-Key
+  if (-not $key -or $env:WAKE_LISTENER_FAKE_MIC) { return }
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $web = New-Object System.Net.WebClient
+  $web.Headers["Authorization"] = "Bearer $key"; $web.Headers["User-Agent"] = "WakeListener"; $web.Headers["Content-Type"] = "application/json"; $web.Encoding = [Text.Encoding]::UTF8
+  $body = @{ id = $id; opened = $true } | ConvertTo-Json -Compress
+  try { [void]$web.UploadStringTaskAsync($CallsUrl, "POST", $body) } catch { }
+}
+# The camera button: pick teammates (or New meeting), then Project Check-in starts the meeting, rings them,
+# and it opens here in the meeting window. Nobody is rung without the picker's Call.
+function Start-VideoCall {
+  $key = Get-Key
+  if (-not $key) { Say "Connect to Project Check-in first, then start a video call." DarkYellow; $script:connectRequested = $true; return }
+  $headers = @{ Authorization = "Bearer $key"; "User-Agent" = "WakeListener" }
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  try { $team = @((Invoke-RestMethod -Uri $MeetUrl -Headers $headers -TimeoutSec 10).teammates) }
+  catch { Say ("Couldn't get your teammates from Project Check-in (" + (Why $_) + "). Try again in a moment.") DarkYellow; return }
+  $names = [string[]]@($team | ForEach-Object { [string]$_.name }); $ids = [string[]]@($team | ForEach-Object { [string]$_.id })
+  $pick = Get-PickResult ([WakeUi.CallPicker]::Pick($names, $ids, $pill.Left, $pill.Top + $pill.Height + 8))
+  if ($pick.kind -eq "cancel") { return }
+  $body = @{ with = @($pick.ids) } | ConvertTo-Json -Compress
+  try { $r = Invoke-RestMethod -Uri $MeetUrl -Method Post -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15 }
+  catch { Say ("The call didn't start (" + (Why $_) + "). Nobody was rung; try again.") DarkYellow; return }
+  Say (Get-StartedWords $r) Green
+  Open-Meeting ([string]$r.url)
 }
 # The meeting, in its own app window (larger than Smokey's phone-sized one). Its title starts "On a call · Assistant",
 # so the listener treats it as a call: the phrase is ignored and the button shows In a meeting.
@@ -1060,6 +1141,7 @@ function Update-Pill {
   # Shown, the small chip (hidden during a call), or hidden.
   $view = Get-PillView $script:pillHidden ([bool]$script:assistantOpen) ([bool]$script:ring)
   $pill.SetRing($(if ($script:ring) { [string]$script:ring.from } else { "" }))
+  $pill.SetVideo((Test-VideoShown ([bool]$script:ring) ([bool]($script:assistantOpen -and $script:inMeeting))))
   if ($view -eq "hidden") { if ($pill.Visible) { $pill.Hide() } }
   else {
     $pill.SetCall([bool]$script:assistantOpen, [bool]$script:muted, ($view -eq "mini"))
@@ -1080,6 +1162,7 @@ function Step-Pill {
       "mute" { Switch-Mute }
       "answer" { Send-RingAnswer $true }
       "decline" { Send-RingAnswer $false }
+      "video" { Start-VideoCall }
       "hide" { Set-PillShown $false }
       "restore" { Set-PillShown $true }
       "front" {

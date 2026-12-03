@@ -17,7 +17,7 @@ namespace WakeUi {
   /// "notice" (the notice strip at the bottom was clicked: install or retry an update),
   /// "mute" (the microphone button, shown only during a call), "hide" (the x),
   /// "restore" (the small chip it becomes when hidden during a call was clicked), "answer" and "decline"
-  /// (the buttons while a meeting call rings). The window button (during a call)
+  /// (the buttons while a meeting call rings), "video" (the camera button: start a video call). The window button (during a call)
   /// sends "front", as a click on the button itself does: Smokey's window shown, or tucked away.
   /// The state is a word and a shape (never colour alone): circle Sleeping,
   /// circle in a ring On a call, ring Connecting/Starting/Setting up, two bars
@@ -34,8 +34,9 @@ namespace WakeUi {
     float scale = 1f;
     // The larger view's links (a line "words<tab>https://..." shows the words and a "Join" to click).
     readonly System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<Rectangle, string>> links = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<Rectangle, string>>();
-    Rectangle answerBox = Rectangle.Empty, declineBox = Rectangle.Empty;
+    Rectangle answerBox = Rectangle.Empty, declineBox = Rectangle.Empty, videoBox = Rectangle.Empty;
     string ringing = "";
+    bool videoShown;
     Rectangle actionBox = Rectangle.Empty, arrowBox = Rectangle.Empty, noticeBox = Rectangle.Empty, micBox = Rectangle.Empty, closeBox = Rectangle.Empty, windowBox = Rectangle.Empty;
     bool micShown, muted, mini;
     readonly ToolTip tip = new ToolTip { InitialDelay = 400, ShowAlways = true };
@@ -99,6 +100,13 @@ namespace WakeUi {
       AccessibleName = caller.Length > 0 ? "Smokey: " + caller + " is calling. Answer or Decline." : "Smokey, " + status;
       if (Visible) Render();
     }
+    /// <summary>The camera button (start a video call): shown unless a call rings or a meeting is open.</summary>
+    public void SetVideo(bool shown) {
+      if (shown == videoShown) return;
+      videoShown = shown;
+      if (Visible) Render();
+    }
+    public bool VideoShown { get { return videoShown; } }
     public string Ringing { get { return ringing; } }
     public bool Mini { get { return mini; } }
     public bool Muted { get { return muted; } }
@@ -202,7 +210,7 @@ namespace WakeUi {
         var lines = Expanded ? details.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
         bool showInfo = !Expanded && info.Length > 0;
         // Room for the x, and for the microphone button during a call.
-        int w = S((Expanded ? 320 : showInfo ? 270 : 240) + 30 + (micShown ? 64 : 0) + (ringing.Length > 0 ? 110 : 0));
+        int w = S((Expanded ? 320 : showInfo ? 270 : 240) + 30 + (micShown ? 64 : 0) + (ringing.Length > 0 ? 110 : 0) + (videoShown && ringing.Length == 0 ? 32 : 0));
         int h = Expanded ? S(58) + lines.Length * S(19) + S(10) : S(showInfo ? 66 : 50);
         int top = h;  // where the notice strip starts
         // The notice wraps to a second line rather than cutting off what it says.
@@ -338,6 +346,18 @@ namespace WakeUi {
               }
               right = windowBox.X - S(6);
             }
+            // The camera button: start a video call (a teammate picker, or a meeting on its own).
+            videoBox = Rectangle.Empty;
+            if (videoShown && ringing.Length == 0) {
+              videoBox = new Rectangle(right - S(26), S(12), S(26), S(26));
+              using (var ring = new SolidBrush(Color.FromArgb(50, 148, 163, 184))) g.FillEllipse(ring, videoBox);
+              using (var pen = new Pen(Color.White, Math.Max(1.4f, 1.5f * scale)) { LineJoin = LineJoin.Round }) {
+                float cx = videoBox.X + videoBox.Width / 2f, cy = videoBox.Y + videoBox.Height / 2f;
+                using (var body = Round(new RectangleF(cx - S(7), cy - S(4.5f), S(9.5f), S(9)), S(2))) g.DrawPath(pen, body);
+                g.DrawPolygon(pen, new[] { new PointF(cx + S(3.5f), cy - S(1.5f)), new PointF(cx + S(7), cy - S(4)), new PointF(cx + S(7), cy + S(4)), new PointF(cx + S(3.5f), cy + S(1.5f)) });
+              }
+              right = videoBox.X - S(6);
+            }
             // The arrow that opens and closes the larger view.
             arrowBox = new Rectangle(right - S(26), S(12), S(26), S(26));
             using (var ring = new SolidBrush(Color.FromArgb(50, 148, 163, 184))) g.FillEllipse(ring, arrowBox);
@@ -392,6 +412,7 @@ namespace WakeUi {
       if (mini) return "Show the floating button";
       if (windowBox.Contains(p)) return "Show or tuck away Smokey's window (the Ask chat)";
       if (closeBox.Contains(p)) return "Hide the floating button (bring it back from the tray icon)";
+      if (videoBox.Contains(p)) return "Start a video call: pick teammates, or a new meeting";
       if (arrowBox.Contains(p)) return Expanded ? "Smaller view" : "Larger view";
       if (actionBox.Contains(p)) return action == "Stop" ? "End the conversation" : "Talk to Smokey";
       return "";
@@ -411,6 +432,7 @@ namespace WakeUi {
       else if (mini && ringing.Length == 0) Clicks.Enqueue("restore");
       else if (closeBox.Contains(e.Location)) Clicks.Enqueue("hide");
       else if (windowBox.Contains(e.Location)) Clicks.Enqueue("front");
+      else if (videoBox.Contains(e.Location)) Clicks.Enqueue("video");
       else if (actionBox.Contains(e.Location)) Clicks.Enqueue(action == "Stop" ? "stop" : "start");
       else if (noticeBox.Contains(e.Location)) Clicks.Enqueue("notice");
       else if (Expanded && LinkAt(e.Location) != null) Clicks.Enqueue("open|" + LinkAt(e.Location));
@@ -422,7 +444,43 @@ namespace WakeUi {
       return null;
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
-      if (e.Button == MouseButtons.Left && !mini && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location) && !windowBox.Contains(e.Location) && !answerBox.Contains(e.Location) && !declineBox.Contains(e.Location)) Clicks.Enqueue("activity");
+      if (e.Button == MouseButtons.Left && !mini && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location) && !windowBox.Contains(e.Location) && !answerBox.Contains(e.Location) && !declineBox.Contains(e.Location) && !videoBox.Contains(e.Location)) Clicks.Enqueue("activity");
+    }
+  }
+
+  /// <summary>
+  /// The Video call picker: tick the teammates to ring and choose Call, or New meeting for one on its own.
+  /// Answers "call|id,id", "new" or "cancel". Words on every button; Enter calls, Esc cancels.
+  /// </summary>
+  public static class CallPicker {
+    public static string Pick(string[] names, string[] ids, int x, int y) {
+      using (var f = new Form()) {
+        f.Text = "Video call"; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = false; f.MinimizeBox = false;
+        f.StartPosition = FormStartPosition.Manual; f.TopMost = true; f.ShowInTaskbar = true; f.AutoScaleMode = AutoScaleMode.Dpi;
+        f.Font = new Font("Segoe UI", 10f); f.ClientSize = new Size(300, 356);
+        var label = new Label { Text = "Who should Smokey ring?", Left = 12, Top = 10, Width = 276, Height = 22 };
+        var list = new CheckedListBox { Left = 12, Top = 36, Width = 276, Height = 222, CheckOnClick = true, IntegralHeight = false, AccessibleName = "Teammates to ring" };
+        list.Items.AddRange(names);
+        var call = new Button { Text = "Call", Left = 12, Top = 268, Width = 86, Height = 32, Enabled = false };
+        var meeting = new Button { Text = "New meeting", Left = 104, Top = 268, Width = 110, Height = 32 };
+        var cancel = new Button { Text = "Cancel", Left = 220, Top = 268, Width = 68, Height = 32, DialogResult = DialogResult.Cancel };
+        var note = new Label { Text = names.Length == 0 ? "No teammates to ring: start a new meeting instead." : "New meeting rings nobody; ring people from inside it.", Left = 12, Top = 306, Width = 276, Height = 44, ForeColor = SystemColors.GrayText };
+        string answer = "cancel";
+        list.ItemCheck += (o, e) => { int n = list.CheckedItems.Count + (e.NewValue == CheckState.Checked ? 1 : -1); call.Enabled = n > 0; call.Text = n > 1 ? "Call " + n : "Call"; };
+        call.Click += (o, e) => {
+          var picked = new System.Collections.Generic.List<string>();
+          foreach (int i in list.CheckedIndices) picked.Add(ids[i]);
+          answer = "call|" + string.Join(",", picked.ToArray()); f.Close();
+        };
+        meeting.Click += (o, e) => { answer = "new"; f.Close(); };
+        f.Controls.AddRange(new Control[] { label, list, call, meeting, cancel, note });
+        f.AcceptButton = call; f.CancelButton = cancel;
+        var area = Screen.FromPoint(new Point(x, y)).WorkingArea;
+        f.Left = Math.Max(area.Left, Math.Min(x, area.Right - f.Width)); f.Top = Math.Max(area.Top, Math.Min(y, area.Bottom - f.Height));
+        f.Shown += (o, e) => { f.Activate(); list.Focus(); };
+        f.ShowDialog();
+        return answer;
+      }
     }
   }
 
