@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.13.0"
+$Version = "6.14.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -284,8 +284,28 @@ function Get-HighLines($high) {
 
 # The floating button's form: "full"; "mini" when hidden while a call is on (a small chip stays, the way back, with
 # the microphone button); "hidden" when hidden and nothing is running (the tray icon brings it back).
-function Get-PillView([bool]$hidden, [bool]$callOn) {
-  if (-not $hidden) { return "full" } elseif ($callOn) { return "mini" } else { return "hidden" }
+function Get-PillView([bool]$hidden, [bool]$callOn, [bool]$ringing = $false) {
+  if (-not $hidden -or $ringing) { return "full" } elseif ($callOn) { return "mini" } else { return "hidden" }
+}
+# A meeting call ringing (Project Check-in rings this person's Smokey): the button's word, and what Smokey asks.
+function Get-RingWord($ring) {
+  if (-not $ring) { return "" }
+  return ([string]$ring.from + " is calling")
+}
+function Get-RingQuestion($ring) {
+  if (-not $ring) { return "" }
+  $first = ([string]$ring.from -split " ")[0]
+  $about = if ($ring.title -and [string]$ring.title -notlike "Call with*") { " about " + [string]$ring.title } else { "" }
+  return "$first is calling$about. Do you want to answer?"
+}
+# The first call still ringing that hasn't rung here before (each call rings once; answered elsewhere, it stops).
+function Get-NewRing($ringing, $handled) {
+  foreach ($r in @($ringing)) { if ($r -and $r.id -and -not $handled.ContainsKey([string]$r.id)) { return $r } }
+  return $null
+}
+# Only an https meeting page on the app's own site opens.
+function Test-MeetingUrl([string]$u, [string]$site) {
+  return ($u -match '^https://[^\s/]+/meet/[a-z]{3}-[a-z]{4}-[a-z]{3}(\?\S*)?$') -and $u.StartsWith($site + "/")
 }
 # The microphone the button muted: unmuted as soon as the call is over (never left muted after Smokey).
 function Get-MicStep([bool]$muted, [bool]$callOn) {
@@ -328,6 +348,20 @@ if ($Test) {
   $cases += ,@("button: shown on a call", (Get-PillView $false $true), "full")
   $cases += ,@("button: hidden, nothing running", (Get-PillView $true $false), "hidden")
   $cases += ,@("button: hidden on a call keeps a way back", (Get-PillView $true $true), "mini")
+  $cases += ,@("button: hidden, a call rings: shown", (Get-PillView $true $false $true), "full")
+  $peyton = [pscustomobject]@{ id = "r1"; from = "Peyton Hall"; title = "Call with Zack and Peyton"; code = "abc-defg-hij"; url = "https://project-checkin.dev.limestonetg.com/meet/abc-defg-hij?answer=r1&app=1" }
+  $knox = [pscustomobject]@{ id = "r2"; from = "Caleb Stone"; title = "Knox Budget meeting"; code = "abc-defg-hik" }
+  $cases += ,@("ring: the button's word", (Get-RingWord $peyton), "Peyton Hall is calling")
+  $cases += ,@("ring: what Smokey asks", (Get-RingQuestion $peyton), "Peyton is calling. Do you want to answer?")
+  $cases += ,@("ring: what Smokey asks, a project meeting", (Get-RingQuestion $knox), "Caleb is calling about Knox Budget meeting. Do you want to answer?")
+  $cases += ,@("ring: a new call rings", (Get-NewRing @($peyton, $knox) @{}).id, "r1")
+  $cases += ,@("ring: a call never rings twice", (Get-NewRing @($peyton, $knox) @{ r1 = $true }).id, "r2")
+  $cases += ,@("ring: nothing new", [string](Get-NewRing @($peyton) @{ r1 = $true }), "")
+  $cases += ,@("ring: nothing ringing", [string](Get-NewRing @() @{}), "")
+  $site = "https://project-checkin.dev.limestonetg.com"
+  $cases += ,@("ring: the meeting opens", [string](Test-MeetingUrl $peyton.url $site), "True")
+  $cases += ,@("ring: never another site", [string](Test-MeetingUrl "https://evil.example/meet/abc-defg-hij" $site), "False")
+  $cases += ,@("ring: never another page", [string](Test-MeetingUrl "$site/settings" $site), "False")
   $cases += ,@("mic: muted on a call stays muted", (Get-MicStep $true $true), "none")
   $cases += ,@("mic: call over, unmute", (Get-MicStep $true $false), "unmute")
   $cases += ,@("mic: not muted, nothing to do", (Get-MicStep $false $false), "none")
@@ -659,7 +693,7 @@ function Notify([string]$text) {
 # Waits, keeping the tray menu responsive and the meter moving.
 function Idle([int]$ms) { $until = (Get-Date).AddMilliseconds($ms); while ((Get-Date) -lt $until -and -not $script:quit) { [System.Windows.Forms.Application]::DoEvents(); Show-Meter; Start-Sleep -Milliseconds 100 } }
 
-Add-Type -Path (Join-Path $PSScriptRoot "WakeUi.cs") -ReferencedAssemblies System.Windows.Forms, System.Drawing
+Add-Type -Path (Join-Path $PSScriptRoot "WakeUi.cs") -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Speech
 
 # Mute (the microphone button on Floating Smokey during a call): mutes the PC's microphones the way Windows' own
 # mute does, so Smokey's page gets silence straight away and the call carries on. Only microphones that weren't muted
@@ -711,6 +745,8 @@ $pill.Expanded = ((Get-Setting "expanded") -eq "1")
 $script:pillShapes = @{ listening = "circle"; open = "oncall"; connecting = "ring"; paused = "pause"; setup = "ring"; problem = "warning"; updating = "updating" }
 $script:pillColors.updating = $script:pillColors.setup
 $script:pillShapes.muted = "muted"; $script:pillColors.muted = $script:pillColors.setup
+$script:pillShapes.ringing = "ringing"; $script:pillColors.ringing = [System.Drawing.Color]::FromArgb(74, 222, 128)
+$script:pillShapes.meeting = "oncall"; $script:pillColors.meeting = $script:pillColors.open
 $pill.Version = $Version
 $pill.Display("Starting", $script:pillColors.setup, "", "", -1, "", "ring")
 $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -867,6 +903,94 @@ function Step-Monitor {
   $web.Headers["Authorization"] = "Bearer $key"; $web.Headers["User-Agent"] = "WakeListener"; $web.Encoding = [Text.Encoding]::UTF8
   $script:monitorTask = $web.DownloadStringTaskAsync($MonitorUrl)
 }
+# Meeting calls: Project Check-in rings this person's Smokey. Asked every 4 seconds while connected (the same key).
+# A call rings here once: the ring, then Smokey asks out loud whether to answer and listens for yes or no; Answer
+# and Decline on the button work the whole time. Answering opens the meeting in its own app window. A call answered
+# in a browser, declined there or given up stops ringing here too (a missed call goes into Smokey's chat).
+$Site = $Url -replace "/assistant.*$", ""
+$CallsUrl = $Site + "/api/teams/messages/intake/calls"
+$RingSound = Join-Path $env:WINDIR "Media\Ring05.wav"
+$script:ring = $null; $script:ringsHandled = @{}; $script:callsAt = [datetime]::MinValue; $script:callsTask = $null
+$script:answerTask = $null; $script:answerOpen = $false; $script:answerUrl = ""; $script:ringer = $null
+function Step-Calls {
+  $t = $script:callsTask
+  if ($t -and $t.IsCompleted) {
+    $script:callsTask = $null
+    if ($t.Status -eq "RanToCompletion") {
+      $list = $null
+      try { $list = @(($t.Result | ConvertFrom-Json).ringing) } catch { }
+      if ($null -ne $list) {
+        if ($script:ring -and -not ($list | Where-Object { $_ -and [string]$_.id -eq [string]$script:ring.id })) {
+          Say ("The call from " + $script:ring.from + " stopped ringing.") DarkGray
+          Stop-Ring
+        }
+        if (-not $script:ring) { $new = Get-NewRing $list $script:ringsHandled; if ($new) { Start-Ring $new } }
+      }
+    }
+    $t.Dispose()
+  }
+  $a = $script:answerTask
+  if ($a -and $a.IsCompleted) {
+    $script:answerTask = $null
+    if ($script:answerOpen) {
+      $u = $script:answerUrl
+      if ($a.Status -eq "RanToCompletion") { try { $r = $a.Result | ConvertFrom-Json; if ($r.url) { $u = [string]$r.url } } catch { } }
+      else { Say "Project Check-in didn't take the answer: opening the meeting anyway." DarkYellow }
+      Open-Meeting $u
+    }
+    $a.Dispose()
+  }
+  if ($script:ring -and $script:ringer) {
+    $heard = $script:ringer.Heard
+    if ($heard) { Say ("Heard: " + $(if ($heard -eq "answer") { "answer" } else { "decline" }) + ".") DarkGray; Send-RingAnswer ($heard -eq "answer") }
+    elseif ($script:ringer.Problem -and -not $script:ringProblemSaid) { $script:ringProblemSaid = $true; Say ("Couldn't listen for yes or no (" + $script:ringer.Problem + "): use Answer or Decline on the button.") DarkYellow }
+  }
+  if ($script:callsTask -or ((Get-Date) - $script:callsAt).TotalSeconds -lt 4) { return }
+  $key = Get-Key
+  if (-not $key) { return }
+  $script:callsAt = Get-Date
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $web = New-Object System.Net.WebClient
+  $web.Headers["Authorization"] = "Bearer $key"; $web.Headers["User-Agent"] = "WakeListener"; $web.Encoding = [Text.Encoding]::UTF8
+  $script:callsTask = $web.DownloadStringTaskAsync($CallsUrl)
+}
+function Start-Ring($r) {
+  $script:ring = $r; $script:ringProblemSaid = $false; $script:ringsHandled[[string]$r.id] = $true
+  Say ("Call from " + $r.from + ": " + $r.title + ". Answer or Decline on the button, or say yes or no.") Cyan
+  if (-not $script:ringer) { $script:ringer = New-Object WakeUi.Ringer }
+  # While Smokey is talking (his window is open), it only rings: no question over the top of him.
+  $q = if ($script:assistantOpen) { "" } else { Get-RingQuestion $r }
+  try { $script:ringer.Start($q, $RingSound) } catch { Say ("Couldn't ring: " + (Why $_)) DarkYellow }
+}
+function Stop-Ring {
+  if ($script:ringer) { try { $script:ringer.Stop() } catch { } }
+  $script:ring = $null
+}
+function Send-RingAnswer([bool]$yes) {
+  $r = $script:ring
+  if (-not $r) { return }
+  Stop-Ring
+  $script:answerOpen = $yes; $script:answerUrl = [string]$r.url
+  Say $(if ($yes) { "Answering " + $r.from + ": the meeting opens in a moment." } else { "Declined the call from " + $r.from + "." }) $(if ($yes) { "Green" } else { "Gray" })
+  $key = Get-Key
+  if (-not $key) { if ($yes) { Open-Meeting $script:answerUrl }; return }
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $web = New-Object System.Net.WebClient
+  $web.Headers["Authorization"] = "Bearer $key"; $web.Headers["User-Agent"] = "WakeListener"; $web.Headers["Content-Type"] = "application/json"; $web.Encoding = [Text.Encoding]::UTF8
+  $body = @{ id = [string]$r.id; answer = $yes } | ConvertTo-Json -Compress
+  $script:answerTask = $web.UploadStringTaskAsync($CallsUrl, "POST", $body)
+}
+# The meeting, in its own app window (larger than Smokey's phone-sized one). Its title starts "On a call · Assistant",
+# so the listener treats it as a call: the phrase is ignored and the button shows In a meeting.
+function Open-Meeting([string]$u) {
+  if (-not (Test-MeetingUrl $u $Site)) { Say "That call's meeting link didn't look right, so it wasn't opened." DarkYellow; return }
+  if ($env:WAKE_LISTENER_FAKE_MIC) { Write-Host "(test run: the meeting would open now)"; return }
+  $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+  $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+  if ($Browser -eq "edge-app" -and $edge) { Start-Process $edge @("--app=$u", "--window-size=1200,800") }
+  elseif ($Browser -eq "chrome-app" -and $chrome) { Start-Process $chrome @("--app=$u", "--window-size=1200,800") }
+  else { Start-Process $u }
+}
 function Get-GlanceLine {
   $shown = Get-Shown
   if (-not $script:glance) { return $(if ($shown.Count) { $script:glanceProblem } else { "" }) }
@@ -910,10 +1034,12 @@ function Get-GlanceDetails {
 # Puts the current state on the button.
 function Update-Pill {
   if ((Get-MicStep $script:muted ([bool]$script:assistantOpen)) -eq "unmute") { Unmute-Mics "The call ended: microphone unmuted." }
-  $state, $word = if ($script:updateState -eq "updating") { "updating", ("Updating to " + $script:update.Version + "...") }
+  $state, $word = if ($script:ring) { "ringing", (Get-RingWord $script:ring) }
+    elseif ($script:updateState -eq "updating") { "updating", ("Updating to " + $script:update.Version + "...") }
     elseif ($script:stopState) { "connecting", "Stopping..." }
     elseif ($script:assistantOpen -and $script:muted) { "muted", "Muted" }
     elseif ($script:setupNeeded) { "setup", "Setting up" }
+    elseif ($script:assistantOpen -and $script:inMeeting) { "meeting", "In a meeting" }
     elseif ($script:assistantOpen -and $script:onCall) { "open", "On a call" }
     elseif ($script:assistantOpen) { "connecting", "Connecting" }
     elseif ($script:paused) { "paused", "Paused" }
@@ -921,7 +1047,7 @@ function Update-Pill {
     elseif ($script:lastStartError -and -not $script:micName) { "problem", "Engine stopped" }   # a mic, but listen.py failed
     elseif (-not $script:micName -or -not $script:ears) { "setup", "Starting" }
     else { "listening", "Sleeping" }
-  $action = if ($script:setupNeeded -or $state -eq "updating" -or $script:stopState) { "" } elseif ($script:assistantOpen) { "Stop" } else { "Start" }
+  $action = if ($script:setupNeeded -or $state -in @("updating", "ringing", "meeting") -or $script:stopState) { "" } elseif ($script:assistantOpen) { "Stop" } else { "Start" }
   $lvl = if ($state -eq "listening") { [int]([Math]::Round([Math]::Min(100, [Math]::Max(0, $script:level)) / 10) * 10) } else { -1 }
   # The notice strip: an update first (it needs him), else an open SmokeMonitor incident.
   if ($script:updateState -eq "updated" -and (Get-Date) -gt $script:updatedUntil) { $script:updateState = $null }
@@ -932,7 +1058,8 @@ function Update-Pill {
   $details = Get-GlanceDetails
   if ($alerts) { $details = $details + "`n" + ($alerts.Lines -join "`n") }
   # Shown, the small chip (hidden during a call), or hidden.
-  $view = Get-PillView $script:pillHidden ([bool]$script:assistantOpen)
+  $view = Get-PillView $script:pillHidden ([bool]$script:assistantOpen) ([bool]$script:ring)
+  $pill.SetRing($(if ($script:ring) { [string]$script:ring.from } else { "" }))
   if ($view -eq "hidden") { if ($pill.Visible) { $pill.Hide() } }
   else {
     $pill.SetCall([bool]$script:assistantOpen, [bool]$script:muted, ($view -eq "mini"))
@@ -944,12 +1071,15 @@ function Update-Pill {
 function Step-Pill {
   Step-Glance
   Step-Monitor
+  Step-Calls
   $click = $null
   while ($pill.Clicks.TryDequeue([ref]$click)) {
     switch -Wildcard ($click) {
       "start" { $script:openRequested = $true }
       "stop" { $script:stopRequested = $true }
       "mute" { Switch-Mute }
+      "answer" { Send-RingAnswer $true }
+      "decline" { Send-RingAnswer $false }
       "hide" { Set-PillShown $false }
       "restore" { Set-PillShown $true }
       "front" {
@@ -1363,7 +1493,9 @@ while (-not $script:quit) {
   if ((Get-Date) -ge $nextWindowCheck) {
     $nextWindowCheck = (Get-Date).AddSeconds(1)
     $open = (Test-AssistantOpen) -or (((Get-Date) - $last).TotalSeconds -lt $GraceSecs)
-    $script:onCall = $open -and ([WakeListenerWindows.Browser]::TitleOf([WakeListenerWindows.Browser]::Find($AssistantTitle)) -like "On a call*")
+    $openTitle = [WakeListenerWindows.Browser]::TitleOf([WakeListenerWindows.Browser]::Find($AssistantTitle))
+    $script:onCall = $open -and ($openTitle -like "On a call*")
+    $script:inMeeting = $open -and ($openTitle -like "*· Meeting")
     if ($open -and -not $handedOver) {
       $handedOver = $true
       Stop-Listening

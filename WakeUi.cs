@@ -16,11 +16,13 @@ namespace WakeUi {
   /// "expanded|1" or "expanded|0" (the arrow opens and closes the larger view),
   /// "notice" (the notice strip at the bottom was clicked: install or retry an update),
   /// "mute" (the microphone button, shown only during a call), "hide" (the x),
-  /// "restore" (the small chip it becomes when hidden during a call was clicked). The window button (during a call)
+  /// "restore" (the small chip it becomes when hidden during a call was clicked), "answer" and "decline"
+  /// (the buttons while a meeting call rings). The window button (during a call)
   /// sends "front", as a click on the button itself does: Smokey's window shown, or tucked away.
   /// The state is a word and a shape (never colour alone): circle Sleeping,
   /// circle in a ring On a call, ring Connecting/Starting/Setting up, two bars
-  /// Paused, triangle with "!" a problem, down arrow Updating, crossed-out microphone Muted.
+  /// Paused, triangle with "!" a problem, down arrow Updating, crossed-out microphone Muted, a dot with
+  /// sound waves Ringing (a meeting call: Answer and Decline buttons instead of Start).
   /// </summary>
   public class Pill : Form {
     public readonly ConcurrentQueue<string> Clicks = new ConcurrentQueue<string>();
@@ -32,6 +34,8 @@ namespace WakeUi {
     float scale = 1f;
     // The larger view's links (a line "words<tab>https://..." shows the words and a "Join" to click).
     readonly System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<Rectangle, string>> links = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<Rectangle, string>>();
+    Rectangle answerBox = Rectangle.Empty, declineBox = Rectangle.Empty;
+    string ringing = "";
     Rectangle actionBox = Rectangle.Empty, arrowBox = Rectangle.Empty, noticeBox = Rectangle.Empty, micBox = Rectangle.Empty, closeBox = Rectangle.Empty, windowBox = Rectangle.Empty;
     bool micShown, muted, mini;
     readonly ToolTip tip = new ToolTip { InitialDelay = 400, ShowAlways = true };
@@ -87,6 +91,15 @@ namespace WakeUi {
       AccessibleName = mini ? "Smokey, " + status + ". Click to show the floating button." : "Smokey, " + status;
       if (Visible) Render();
     }
+    /// <summary>A meeting call ringing: who's calling (shown as the state, with Answer and Decline), or "" when it stops.</summary>
+    public void SetRing(string caller) {
+      caller = caller ?? "";
+      if (caller == ringing) return;
+      ringing = caller;
+      AccessibleName = caller.Length > 0 ? "Smokey: " + caller + " is calling. Answer or Decline." : "Smokey, " + status;
+      if (Visible) Render();
+    }
+    public string Ringing { get { return ringing; } }
     public bool Mini { get { return mini; } }
     public bool Muted { get { return muted; } }
     public string Notice { get { return notice; } }
@@ -111,6 +124,12 @@ namespace WakeUi {
             g.DrawLines(pen, new[] { new PointF(cx - r * 0.7f, cy), new PointF(cx, cy + r * 0.75f), new PointF(cx + r * 0.7f, cy) });
             break;
           case "muted": DrawMic(g, cx, cy, r, c, true); break;
+          case "ringing":
+            g.FillEllipse(b, cx - r * 0.55f, cy - r * 0.55f, 1.1f * r, 1.1f * r);
+            pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
+            g.DrawArc(pen, cx - r * 1.05f, cy - r * 1.05f, 2.1f * r, 2.1f * r, -50, 100);
+            g.DrawArc(pen, cx - r * 1.05f, cy - r * 1.05f, 2.1f * r, 2.1f * r, 130, 100);
+            break;
           default: g.DrawEllipse(pen, cx - r + S(1), cy - r + S(1), 2 * r - S(2), 2 * r - S(2)); break;  // ring
         }
       }
@@ -177,13 +196,13 @@ namespace WakeUi {
 
     public void Render() {
       if (!IsHandleCreated) CreateHandle();
-      if (mini) { RenderMini(); return; }
+      if (mini && ringing.Length == 0) { RenderMini(); return; }
       {
         // Drawn in pixels at the screen's DPI, so it's sharp on a scaled display.
         var lines = Expanded ? details.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
         bool showInfo = !Expanded && info.Length > 0;
         // Room for the x, and for the microphone button during a call.
-        int w = S((Expanded ? 320 : showInfo ? 270 : 240) + 30 + (micShown ? 64 : 0));
+        int w = S((Expanded ? 320 : showInfo ? 270 : 240) + 30 + (micShown ? 64 : 0) + (ringing.Length > 0 ? 110 : 0));
         int h = Expanded ? S(58) + lines.Length * S(19) + S(10) : S(showInfo ? 66 : 50);
         int top = h;  // where the notice strip starts
         // The notice wraps to a second line rather than cutting off what it says.
@@ -291,8 +310,20 @@ namespace WakeUi {
               using (var b = new SolidBrush(stop ? Color.FromArgb(190, 18, 60) : Color.FromArgb(234, 88, 12))) g.FillPath(b, p);
               g.DrawString(action, bf, Brushes.White, actionBox.X + S(10), actionBox.Y + (actionBox.Height - size.Height) / 2);
             }
+            // A meeting call ringing: Answer and Decline, words as well as colours.
+            answerBox = declineBox = Rectangle.Empty;
+            if (ringing.Length > 0) {
+              actionBox = Rectangle.Empty;
+              var ans = g.MeasureString("Answer", bf); var dec = g.MeasureString("Decline", bf);
+              answerBox = new Rectangle(closeBox.X - S(6) - (int)ans.Width - S(20), S(11), (int)ans.Width + S(20), S(28));
+              declineBox = new Rectangle(answerBox.X - S(6) - (int)dec.Width - S(20), S(11), (int)dec.Width + S(20), S(28));
+              using (var p = Round(answerBox, S(14))) using (var b = new SolidBrush(Color.FromArgb(21, 128, 61))) g.FillPath(b, p);
+              using (var p = Round(declineBox, S(14))) using (var b = new SolidBrush(Color.FromArgb(190, 18, 60))) g.FillPath(b, p);
+              g.DrawString("Answer", bf, Brushes.White, answerBox.X + S(10), answerBox.Y + (answerBox.Height - ans.Height) / 2);
+              g.DrawString("Decline", bf, Brushes.White, declineBox.X + S(10), declineBox.Y + (declineBox.Height - dec.Height) / 2);
+            }
             // The microphone button, during a call.
-            int right = actionBox.IsEmpty ? closeBox.X - S(6) : actionBox.X - S(6);
+            int right = !declineBox.IsEmpty ? declineBox.X - S(6) : actionBox.IsEmpty ? closeBox.X - S(6) : actionBox.X - S(6);
             micBox = Rectangle.Empty;
             if (micShown) { micBox = new Rectangle(right - S(26), S(12), S(26), S(26)); DrawMicButton(g, micBox); right = micBox.X - S(6); }
             // The button for Smokey's window (the Ask chat, phone-sized), during a call: shows it, or tucks it away.
@@ -355,6 +386,8 @@ namespace WakeUi {
     }
     // Hover names each button (the tooltip), since the button is a picture.
     string TipAt(Point p) {
+      if (answerBox.Contains(p)) return "Answer the call: the meeting opens";
+      if (declineBox.Contains(p)) return "Decline the call";
       if (micBox.Contains(p)) return muted ? "Unmute the microphone" : "Mute the microphone (Smokey stops hearing you; the call goes on)";
       if (mini) return "Show the floating button";
       if (windowBox.Contains(p)) return "Show or tuck away Smokey's window (the Ask chat)";
@@ -372,8 +405,10 @@ namespace WakeUi {
       if (e.Button != MouseButtons.Left || !down) return;
       down = false;
       if (dragging) { Clicks.Enqueue("moved|" + Left + "," + Top); return; }
-      if (micBox.Contains(e.Location)) Clicks.Enqueue("mute");
-      else if (mini) Clicks.Enqueue("restore");
+      if (answerBox.Contains(e.Location)) Clicks.Enqueue("answer");
+      else if (declineBox.Contains(e.Location)) Clicks.Enqueue("decline");
+      else if (micBox.Contains(e.Location)) Clicks.Enqueue("mute");
+      else if (mini && ringing.Length == 0) Clicks.Enqueue("restore");
       else if (closeBox.Contains(e.Location)) Clicks.Enqueue("hide");
       else if (windowBox.Contains(e.Location)) Clicks.Enqueue("front");
       else if (actionBox.Contains(e.Location)) Clicks.Enqueue(action == "Stop" ? "stop" : "start");
@@ -387,7 +422,75 @@ namespace WakeUi {
       return null;
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
-      if (e.Button == MouseButtons.Left && !mini && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location) && !windowBox.Contains(e.Location)) Clicks.Enqueue("activity");
+      if (e.Button == MouseButtons.Left && !mini && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location) && !windowBox.Contains(e.Location) && !answerBox.Contains(e.Location) && !declineBox.Contains(e.Location)) Clicks.Enqueue("activity");
+    }
+  }
+
+  /// <summary>
+  /// A meeting call ringing: the ring plays, then Smokey asks out loud whether to answer and listens for a
+  /// yes or a no (Windows speech, a few words only, nothing leaves the PC). Heard says what was said.
+  /// The ring goes on while it listens; a click on Answer or Decline works the whole time.
+  /// </summary>
+  public class Ringer {
+    public static readonly string[] Yes = { "yes", "yeah", "yep", "yes please", "sure", "answer", "answer it", "answer the call", "pick up", "pick it up", "okay", "ok", "join" };
+    public static readonly string[] No = { "no", "nope", "no thanks", "decline", "decline it", "not now", "later", "ignore it", "I'm busy" };
+    System.Media.SoundPlayer player;
+    System.Speech.Synthesis.SpeechSynthesizer voice;
+    System.Speech.Recognition.SpeechRecognitionEngine ears;
+    readonly Timer timer = new Timer { Interval = 3500 };
+    string question = "", sound = "";
+    bool on;
+    /// <summary>"answer" or "decline" once heard; null until then.</summary>
+    public volatile string Heard;
+    /// <summary>Why it couldn't listen (no recogniser, no microphone), or "".</summary>
+    public string Problem = "";
+    public Ringer() { timer.Tick += (s, e) => { timer.Stop(); Ask(); }; }
+    /// <summary>Rings; with a question, asks it after a few seconds and listens. An empty question only rings (Smokey is busy talking).</summary>
+    public void Start(string question, string soundFile) {
+      Stop();
+      on = true; Heard = null; Problem = ""; this.question = question ?? ""; sound = soundFile ?? "";
+      Ring();
+      if (this.question.Length > 0) timer.Start();
+    }
+    void Ring() {
+      try {
+        if (sound.Length > 0 && System.IO.File.Exists(sound)) { if (player == null) player = new System.Media.SoundPlayer(sound); player.PlayLooping(); }
+        else System.Media.SystemSounds.Asterisk.Play();
+      } catch { }
+    }
+    void Ask() {
+      if (!on) return;
+      try { if (player != null) player.Stop(); } catch { }
+      try {
+        if (voice == null) {
+          voice = new System.Speech.Synthesis.SpeechSynthesizer();
+          voice.SetOutputToDefaultAudioDevice();
+          voice.SpeakCompleted += (s, e) => { if (on) { Listen(); Ring(); } };
+        }
+        voice.SpeakAsync(question);
+      } catch (Exception ex) { Problem = ex.Message; Listen(); Ring(); }
+    }
+    void Listen() {
+      if (!on || ears != null) return;
+      try {
+        ears = new System.Speech.Recognition.SpeechRecognitionEngine();
+        var words = new System.Speech.Recognition.Choices();
+        words.Add(Yes); words.Add(No);
+        ears.LoadGrammar(new System.Speech.Recognition.Grammar(new System.Speech.Recognition.GrammarBuilder(words)));
+        ears.SetInputToDefaultAudioDevice();
+        ears.SpeechRecognized += (s, e) => {
+          if (!on || e.Result == null || e.Result.Confidence < 0.6f) return;
+          Heard = Array.IndexOf(Yes, e.Result.Text) >= 0 ? "answer" : "decline";
+        };
+        ears.RecognizeAsync(System.Speech.Recognition.RecognizeMode.Multiple);
+      } catch (Exception ex) { Problem = ex.Message; if (ears != null) { try { ears.Dispose(); } catch { } } ears = null; }
+    }
+    /// <summary>Stops the ring, the question and the listening.</summary>
+    public void Stop() {
+      on = false; timer.Stop();
+      try { if (player != null) player.Stop(); } catch { }
+      try { if (voice != null) voice.SpeakAsyncCancelAll(); } catch { }
+      if (ears != null) { var e = ears; ears = null; try { e.RecognizeAsyncCancel(); e.Dispose(); } catch { } }
     }
   }
 
