@@ -14,7 +14,7 @@ namespace WakeUi {
   /// redraws when what it shows changes. What you do with it comes out as
   /// events: "start", "stop", "front", "activity", "menu", "moved|x,y",
   /// "expanded|1" or "expanded|0" (the arrow opens and closes the larger view),
-  /// "notice" (the notice strip at the bottom was clicked: install or retry an update),
+  /// "notice" (the notice strip at the bottom was clicked: install or retry an update, or join the meeting that's on),
   /// "mute" (the microphone button, shown only during a call), "hide" (the x),
   /// "restore" (the small chip it becomes when hidden during a call was clicked), "answer" and "decline"
   /// (the buttons while a meeting call rings), "video" (the camera button: start a video call). The window button (during a call)
@@ -288,13 +288,14 @@ namespace WakeUi {
                 case "updated": tint = Color.FromArgb(21, 128, 61); mark = "\u2713"; break;      // tick
                 case "failed": tint = Color.FromArgb(185, 28, 28); mark = "!"; break;
                 case "alert": tint = Color.FromArgb(185, 28, 28); mark = "\u26A0"; break;       // warning sign
+                case "meeting": tint = Color.FromArgb(14, 116, 144); mark = "\u25B6"; break;    // play triangle: a meeting to join
                 default: tint = Color.FromArgb(71, 85, 105); mark = "\u2022"; break;
               }
               using (var np = Round(box, S(8))) using (var nb = new SolidBrush(tint)) g.FillPath(nb, np);
               var wrap = new StringFormat { Trimming = StringTrimming.EllipsisWord, LineAlignment = StringAlignment.Center };
               if (!twoLines) wrap.FormatFlags = StringFormatFlags.NoWrap;
               g.DrawString(mark + "  " + notice, bf, Brushes.White, new RectangleF(box.X + S(8), box.Y + S(1), box.Width - S(14), box.Height - S(2)), wrap);
-              if (noticeKind == "update" || noticeKind == "failed") noticeBox = box;
+              if (noticeKind == "update" || noticeKind == "failed" || noticeKind == "meeting") noticeBox = box;
             }
             // The mic level, a thin bar under the title, while listening.
             if (level >= 0) {

@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.16.0"
+$Version = "6.17.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -361,6 +361,21 @@ function Get-NewStarted($started, $handled) {
   return $null
 }
 # The camera button shows unless a call rings or a meeting is already open.
+# Team meetings on now (Project Check-in's live list): the notice strip ("Meeting on: TRAMS meeting (3 in)",
+# click to join the first, in the same app window as answering), and a section in the larger view. Nothing
+# while this PC is in a meeting or ringing.
+function Get-LiveView($live, [bool]$busy) {
+  $on = @($live | Where-Object { $_ -and $_.url })
+  $lines = @()
+  if ($on.Count) {
+    $lines += "#Meetings on now ($($on.Count))"
+    foreach ($m in ($on | Select-Object -First 4)) { $lines += ([string]$m.title + ": " + [string]$m.people + ", " + $(if ([string]$m.running -eq "Just started") { "just started" } else { [string]$m.running })) }
+  }
+  if (-not $on.Count -or $busy) { return @{ Notice = ""; Kind = ""; Url = ""; Lines = $lines } }
+  $first = $on[0]
+  $more = if ($on.Count -gt 1) { ", and $($on.Count - 1) more" } else { "" }
+  return @{ Notice = ("Meeting on: " + [string]$first.title + " (" + [string]$first.count + " in)" + $more + ". Click to join."); Kind = "meeting"; Url = [string]$first.url; Lines = $lines }
+}
 function Test-VideoShown([bool]$ringing, [bool]$inMeeting) {
   return (-not $ringing) -and (-not $inMeeting)
 }
@@ -449,6 +464,16 @@ if ($Test) {
   $cases += ,@("video: a meeting Smokey started opens", (Get-NewStarted @($smokeyStarted) @{}).id, "m:abc-defg-hij")
   $cases += ,@("video: and only once", [string](Get-NewStarted @($smokeyStarted) @{ "m:abc-defg-hij" = $true }), "")
   $cases += ,@("video: its address opens", [string](Test-MeetingUrl $smokeyStarted.url $site), "True")
+  $onNow = @([pscustomobject]@{ code = "abc-defg-hij"; title = "TRAMS meeting"; count = 3; people = "Zack, Peyton and Caleb"; running = "12 min"; url = "$site/meet/abc-defg-hij?app=1" }, [pscustomobject]@{ code = "klm-nopq-rst"; title = "Standup"; count = 1; people = "Leah Moore"; running = "Just started"; url = "$site/meet/klm-nopq-rst?app=1" })
+  $lv = Get-LiveView $onNow $false
+  $cases += ,@("live: meeting on, on the strip", $lv.Notice, "Meeting on: TRAMS meeting (3 in), and 1 more. Click to join.")
+  $cases += ,@("live: the strip joins the first", $lv.Url, "$site/meet/abc-defg-hij?app=1")
+  $cases += ,@("live: it opens like answering", [string](Test-MeetingUrl $lv.Url $site), "True")
+  $cases += ,@("live: larger view", ($lv.Lines -join "|"), "#Meetings on now (2)|TRAMS meeting: Zack, Peyton and Caleb, 12 min|Standup: Leah Moore, just started")
+  $cases += ,@("live: one meeting", (Get-LiveView @($onNow[1]) $false).Notice, "Meeting on: Standup (1 in). Click to join.")
+  $cases += ,@("live: no strip while in a meeting or ringing", (Get-LiveView $onNow $true).Notice, "")
+  $none = Get-LiveView $null $false
+  $cases += ,@("live: nothing on", ("[" + $none.Notice + "]" + @($none.Lines).Count + (Get-LiveView @() $false).Kind), "[]0")
   $cases += ,@("video: the camera button, idle", [string](Test-VideoShown $false $false), "True")
   $cases += ,@("video: no camera button while ringing", [string](Test-VideoShown $true $false), "False")
   $cases += ,@("video: no camera button in a meeting", [string](Test-VideoShown $false $true), "False")
@@ -1001,6 +1026,7 @@ $Site = $Url -replace "/assistant.*$", ""
 $CallsUrl = $Site + "/api/teams/messages/intake/calls"
 $MeetUrl = $Site + "/api/teams/messages/intake/meet"
 $script:startedHandled = @{}
+$script:live = @(); $script:liveUrl = ""
 $RingSound = Join-Path $env:WINDIR "Media\Ring05.wav"
 $script:ring = $null; $script:ringsHandled = @{}; $script:callsAt = [datetime]::MinValue; $script:callsTask = $null
 $script:answerTask = $null; $script:answerOpen = $false; $script:answerUrl = ""; $script:ringer = $null
@@ -1018,6 +1044,8 @@ function Step-Calls {
         }
         if (-not $script:ring) { $new = Get-NewRing $list $script:ringsHandled; if ($new) { Start-Ring $new } }
       }
+      # Team meetings on now, for the "Meeting on" strip and the larger view.
+      try { $script:live = @(($t.Result | ConvertFrom-Json).live) } catch { }
       # A meeting Smokey started for him ("call Peyton" by voice or in chat): it opens here, once.
       $started = $null
       try { $started = @(($t.Result | ConvertFrom-Json).started) } catch { }
@@ -1204,8 +1232,12 @@ function Update-Pill {
   $to = if ($script:update) { [string]$script:update.Version } else { "" }
   $note = Get-UpdateNotice $script:updateState $to $Version $script:updateWhy ([bool]$script:assistantOpen)
   $alerts = if ((Get-Setting "monitor-alerts") -eq "yes") { Get-AlertView $script:monitor $script:monitorProblem $MonitorName (Get-Date) } else { $null }
+  $liveView = Get-LiveView $script:live ([bool]$script:ring -or [bool]($script:assistantOpen -and $script:inMeeting))
+  $script:liveUrl = ""
+  if (-not $note[0] -and $liveView.Notice) { $note = @($liveView.Notice, $liveView.Kind); $script:liveUrl = $liveView.Url }
   if (-not $note[0] -and $alerts) { $note = @($alerts.Notice, $alerts.Kind) }
   $details = Get-GlanceDetails
+  if ($liveView.Lines.Count) { $details = ($liveView.Lines -join "`n") + "`n" + $details }
   if ($alerts) { $details = $details + "`n" + ($alerts.Lines -join "`n") }
   # Shown, the small chip (hidden during a call), or hidden.
   $view = Get-PillView $script:pillHidden ([bool]$script:assistantOpen) ([bool]$script:ring)
@@ -1247,7 +1279,10 @@ function Step-Pill {
       "moved|*" { Set-Setting "button" $click.Substring(6) }
       "open|*" { $u = $click.Substring(5); if ($u -match '^https://\S+$') { Start-Process $u } }
       "expanded|*" { Set-Setting "expanded" $click.Substring(9); $script:glanceAt = [datetime]::MinValue }
-      "notice" { if ($script:updateState -in @("available", "failed")) { $script:updateNow = $true } }
+      "notice" {
+        if ($script:updateState -in @("available", "failed")) { $script:updateNow = $true }
+        elseif ($script:liveUrl) { Say "Joining the meeting that's on." Green; Open-Meeting $script:liveUrl; $script:liveUrl = "" }
+      }
     }
   }
   if ($script:connectRequested) { $script:connectRequested = $false; Connect-App }
