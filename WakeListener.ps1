@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.18.0"
+$Version = "6.18.1"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -335,9 +335,13 @@ function Get-CleanDeviceName([string]$name, [string]$pc) {
 }
 function Get-DeviceName { return Get-CleanDeviceName (Get-Setting "device-name") $env:COMPUTERNAME }
 # "Make this a meeting space": the space (id and name) this PC sits ready in. It joins that space's call by itself
-# whenever someone is in it, leaves when they've all gone, and answers calls to it by itself (it's in a room).
+# whenever someone is in it and leaves when they've all gone. It is ONLY that space: nobody can call it, it never rings
+# and never answers (Project Check-in leaves it out of every call list and refuses calls to it). Not a meeting space
+# makes it callable again.
 function Get-MeetingSpace { $id = Get-Setting "meeting-space"; if ($id -match '^sp-[a-z0-9]{8}$') { return $id } else { return "" } }
-function Get-AutoAnswer { return [bool](Get-MeetingSpace) }
+function Get-AutoAnswer { return $false }
+# Whether a call may ring here: never on a meeting-space PC (Project Check-in sends none; this is belt and braces).
+function Test-TakesCalls([string]$space) { return -not $space }
 # Said on every ask, so pickers list this PC while it's on, and a call to this PC rings here only.
 function Set-DeviceHeaders($headers) {
   $headers["X-Device-Id"] = Get-DeviceId
@@ -492,6 +496,8 @@ if ($Test) {
   $cases += ,@("leave: left closes the window", [string](Test-LeftMeetingTitle "Left the meeting · Assistant · TRAMS meeting · Meeting"), "True")
   $cases += ,@("leave: Smokey's own window stays", [string](Test-LeftMeetingTitle "Assistant · Ask"), "False")
   $spaceCall = [pscustomobject]@{ id = "sp-1a2b3c4d"; name = "General"; url = "$site/meet/abc-defg-hij?app=1&room=conf-room-1a2b3c&auto=1" }
+  $cases += ,@("space: never rings or answers", "$(Test-TakesCalls 'sp-1a2b3c4d') $(Get-AutoAnswer)", "False False")
+  $cases += ,@("space: Not a meeting space takes calls again", [string](Test-TakesCalls ''), "True")
   $cases += ,@("space: someone's in, join", [string](Test-SpaceJoin $spaceCall $false ([datetime]::MinValue) (Get-Date)), "True")
   $cases += ,@("space: not on top of a meeting or a ring", [string](Test-SpaceJoin $spaceCall $true ([datetime]::MinValue) (Get-Date)), "False")
   $cases += ,@("space: not twice while the window opens", [string](Test-SpaceJoin $spaceCall $false (Get-Date).AddSeconds(-20) (Get-Date)), "False")
@@ -1065,7 +1071,7 @@ function Step-Calls {
           Say ("The call from " + $script:ring.from + " stopped ringing.") DarkGray
           Stop-Ring
         }
-        if (-not $script:ring) { $new = Get-NewRing $list $script:ringsHandled; if ($new) { Start-Ring $new } }
+        if (-not $script:ring -and (Test-TakesCalls (Get-MeetingSpace))) { $new = Get-NewRing $list $script:ringsHandled; if ($new) { Start-Ring $new } }
       }
       # This PC is a meeting space and someone is in it: join, as the room, with camera and mic on.
       $sp = $null
@@ -1641,7 +1647,7 @@ $monitorItem.add_Click({
   Say $(if ($on) { "$MonitorName alerts: on. Open incidents show on the button." } else { "$MonitorName alerts: off." }) DarkGray
 })
 $script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count - 2, $monitorItem) | Out-Null
-# This PC as a room or device: its name in everyone's Video call picker, and whether it answers calls by itself.
+# This PC as a room or device: its name in everyone's Video call picker (unless it's made a meeting space: then it's only that space).
 $deviceItem = New-Object System.Windows.Forms.MenuItem("This PC's name for calls: " + (Get-DeviceName) + "...")
 $deviceItem.add_Click({
   Add-Type -AssemblyName Microsoft.VisualBasic
@@ -1654,7 +1660,7 @@ $script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count 
 $spaceItem = New-Object System.Windows.Forms.MenuItem("Make this a meeting space")
 function Set-MeetingSpace([string]$id, [string]$name) {
   Set-Setting "meeting-space" $id; Set-Setting "meeting-space-name" $name
-  Say $(if ($id) { "This PC is the $name meeting space now: it joins whenever someone is in $name, with camera and mic on, and leaves when they go. Calls to it are answered by itself." } else { "This PC isn't a meeting space now. Calls to it ring and wait for you." }) DarkGray
+  Say $(if ($id) { "This PC is the $name meeting space now: it joins whenever someone is in $name, with camera and mic on, and leaves when they go. It's only that space: nobody can call it, and it never rings." } else { "This PC isn't a meeting space now: others can call it again, and calls ring and wait for you." }) DarkGray
 }
 function Update-SpaceMenu([bool]$fetch = $true) {
   $spaceItem.MenuItems.Clear()
