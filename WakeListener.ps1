@@ -22,7 +22,7 @@
 
 param([switch]$Test)
 
-$Version = "6.15.0"
+$Version = "6.16.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -303,15 +303,51 @@ function Get-NewRing($ringing, $handled) {
   foreach ($r in @($ringing)) { if ($r -and $r.id -and -not $handled.ContainsKey([string]$r.id)) { return $r } }
   return $null
 }
-# The Video call picker's answer: "call|id,id" rings those teammates, "new" is a meeting on its own, anything else is cancelled.
+# The Video call picker's answer: "call|id,d:id" rings those teammates and rooms (d: a room or device), "new" is a
+# meeting on its own, anything else is cancelled.
 function Get-PickResult([string]$answer) {
-  if ($answer -eq "new") { return @{ kind = "new"; ids = @() } }
+  if ($answer -eq "new") { return @{ kind = "new"; ids = @(); devices = @() } }
   if ($answer -like "call|*") {
-    $ids = @($answer.Substring(5) -split "," | Where-Object { $_ -match '^[A-Za-z0-9._-]{1,80}$' })
-    if ($ids.Count) { return @{ kind = "call"; ids = $ids } }
+    $all = @($answer.Substring(5) -split ",")
+    $ids = @($all | Where-Object { $_ -match '^[A-Za-z0-9._-]{1,80}$' })
+    $devices = @($all | Where-Object { $_ -cmatch '^d:[a-z0-9][a-z0-9-]{5,63}$' } | ForEach-Object { $_.Substring(2) })
+    if ($ids.Count -or $devices.Count) { return @{ kind = "call"; ids = $ids; devices = $devices } }
   }
-  return @{ kind = "cancel"; ids = @() }
+  return @{ kind = "cancel"; ids = @(); devices = @() }
 }
+# This PC as a device (a room, a desk): its id is made once and kept; its name is set from the menu (the PC's name until then).
+function New-DeviceId([string]$pc) {
+  $base = (($pc.ToLower() -replace '[^a-z0-9]+', '-').Trim('-'))
+  if ($base.Length -gt 40) { $base = $base.Substring(0, 40).Trim('-') }
+  if (-not $base) { $base = "pc" }
+  return $base + "-" + ([guid]::NewGuid().ToString("N").Substring(0, 6))
+}
+function Test-DeviceId([string]$id) { return $id -cmatch '^[a-z0-9][a-z0-9-]{5,63}$' }
+function Get-DeviceId {
+  $id = Get-Setting "device-id"
+  if (-not (Test-DeviceId $id)) { $id = New-DeviceId $env:COMPUTERNAME; Set-Setting "device-id" $id }
+  return $id
+}
+function Get-CleanDeviceName([string]$name, [string]$pc) {
+  $n = (($name -replace '[\x00-\x1f\x7f]+', ' ') -replace '\s+', ' ').Trim()
+  if ($n.Length -gt 60) { $n = $n.Substring(0, 60).Trim() }
+  if ($n) { return $n } else { return $pc }
+}
+function Get-DeviceName { return Get-CleanDeviceName (Get-Setting "device-name") $env:COMPUTERNAME }
+function Get-AutoAnswer { return (Get-Setting "auto-answer") -eq "yes" }
+# Said on every ask, so pickers list this PC while it's on, and a call to this PC rings here only.
+function Set-DeviceHeaders($headers) {
+  $headers["X-Device-Id"] = Get-DeviceId
+  $headers["X-Device-Name"] = [Uri]::EscapeDataString((Get-DeviceName))
+  $headers["X-Auto-Answer"] = $(if (Get-AutoAnswer) { "1" } else { "0" })
+}
+# The meeting page keeps this PC's camera, mic and speaker by its name; auto opens a room's call with both on.
+function Add-MeetingDevice([string]$u, [string]$name, [bool]$auto) {
+  $sep = if ($u.Contains("?")) { "&" } else { "?" }
+  return $u + $sep + "device=" + [Uri]::EscapeDataString($name) + $(if ($auto) { "&auto=1" } else { "" })
+}
+# A call rings, and this PC answers by itself (a room PC): after one ring, and never on top of a meeting already open.
+function Test-AutoAnswer([bool]$setting, [bool]$inMeeting) { return $setting -and -not $inMeeting }
 # What the window says once a call from the button has started.
 function Get-StartedWords($r) {
   $who = @($r.ringing | Where-Object { $_ })
@@ -393,6 +429,19 @@ if ($Test) {
   $cases += ,@("video: closed the picker", (Get-PickResult "cancel").kind, "cancel")
   $cases += ,@("video: Call with nobody ticked is no call", (Get-PickResult "call|").kind, "cancel")
   $cases += ,@("video: a strange id is never sent", ((Get-PickResult "call|peyton-hall,../x y").ids -join ","), "peyton-hall")
+  $cases += ,@("rooms: a room picked", ((Get-PickResult "call|d:conf-room-1a2b3c").devices -join ","), "conf-room-1a2b3c")
+  $cases += ,@("rooms: a room and a teammate", ((Get-PickResult "call|peyton-hall,d:conf-room-1a2b3c").ids -join ","), "peyton-hall")
+  $cases += ,@("rooms: a strange device id is never sent", (Get-PickResult "call|d:../x").kind, "cancel")
+  $cases += ,@("rooms: this PC's id", ([string](Test-DeviceId (New-DeviceId "ZACK-DESKTOP")) + "|" + ((New-DeviceId "ZACK-DESKTOP") -replace '-[0-9a-f]{6}$', '')), "True|zack-desktop")
+  $cases += ,@("rooms: an odd PC name still makes an id", [string](Test-DeviceId (New-DeviceId "!!")), "True")
+  $cases += ,@("rooms: a name set from the menu", (Get-CleanDeviceName "  Conference   Room " "PC1"), "Conference Room")
+  $cases += ,@("rooms: no name set is the PC's name", (Get-CleanDeviceName "" "PC1"), "PC1")
+  $cases += ,@("rooms: the meeting keeps this PC's devices", (Add-MeetingDevice "$site/meet/abc-defg-hij?answer=r1&app=1" "Conference Room" $false), "$site/meet/abc-defg-hij?answer=r1&app=1&device=Conference%20Room")
+  $cases += ,@("rooms: answered by itself", (Add-MeetingDevice "$site/meet/abc-defg-hij?answer=r1&app=1" "Room" $true), "$site/meet/abc-defg-hij?answer=r1&app=1&device=Room&auto=1")
+  $cases += ,@("rooms: still opens", [string](Test-MeetingUrl (Add-MeetingDevice "$site/meet/abc-defg-hij?app=1" "Conference Room" $true) $site), "True")
+  $cases += ,@("rooms: answers by itself when set", [string](Test-AutoAnswer $true $false), "True")
+  $cases += ,@("rooms: never on top of a meeting", [string](Test-AutoAnswer $true $true), "False")
+  $cases += ,@("rooms: off by default", [string](Test-AutoAnswer $false $false), "False")
   $cases += ,@("video: ringing two", (Get-StartedWords ([pscustomobject]@{ ringing = @("Peyton Hall", "Caleb Stone") })), "Ringing Peyton Hall and Caleb Stone: the meeting opens in a moment.")
   $cases += ,@("video: ringing three", (Get-StartedWords ([pscustomobject]@{ ringing = @("A", "B", "C") })), "Ringing A, B and C: the meeting opens in a moment.")
   $cases += ,@("video: a meeting on its own", (Get-StartedWords ([pscustomobject]@{ ringing = @() })), "Started a new meeting: it opens in a moment. Nobody has been rung.")
@@ -989,9 +1038,16 @@ function Step-Calls {
       $u = $script:answerUrl
       if ($a.Status -eq "RanToCompletion") { try { $r = $a.Result | ConvertFrom-Json; if ($r.url) { $u = [string]$r.url } } catch { } }
       else { Say "Project Check-in didn't take the answer: opening the meeting anyway." DarkYellow }
-      Open-Meeting $u
+      # Answered by itself: straight in with camera and mic on (the ring's own address joins at once).
+      if ($script:answerAuto) { $u = $script:answerUrl }
+      Open-Meeting $u ([bool]$script:answerAuto)
     }
     $a.Dispose()
+  }
+  if ($script:ring -and $script:autoAt -and (Get-Date) -ge $script:autoAt) {
+    $script:autoAt = $null
+    Say "This PC answers calls by itself: answering." Green
+    Send-RingAnswer $true $true
   }
   if ($script:ring -and $script:ringer) {
     $heard = $script:ringer.Heard
@@ -1005,28 +1061,30 @@ function Step-Calls {
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $web = New-Object System.Net.WebClient
   $web.Headers["Authorization"] = "Bearer $key"; $web.Headers["User-Agent"] = "WakeListener"; $web.Encoding = [Text.Encoding]::UTF8
+  try { Set-DeviceHeaders $web.Headers } catch { }
   $script:callsTask = $web.DownloadStringTaskAsync($CallsUrl)
 }
 function Start-Ring($r) {
   $script:ring = $r; $script:ringProblemSaid = $false; $script:ringsHandled[[string]$r.id] = $true
   Say ("Call from " + $r.from + ": " + $r.title + ". Answer or Decline on the button, or say yes or no.") Cyan
   if (-not $script:ringer) { $script:ringer = New-Object WakeUi.Ringer }
-  # While Smokey is talking (his window is open), it only rings: no question over the top of him.
-  $q = if ($script:assistantOpen) { "" } else { Get-RingQuestion $r }
+  # A room PC answers by itself after one ring (no question); otherwise while Smokey is talking it only rings.
+  $script:autoAt = if (Test-AutoAnswer (Get-AutoAnswer) ([bool]($script:assistantOpen -and $script:inMeeting))) { (Get-Date).AddSeconds(4) } else { $null }
+  $q = if ($script:assistantOpen -or $script:autoAt) { "" } else { Get-RingQuestion $r }
   try { $script:ringer.Start($q, $RingSound) } catch { Say ("Couldn't ring: " + (Why $_)) DarkYellow }
 }
 function Stop-Ring {
   if ($script:ringer) { try { $script:ringer.Stop() } catch { } }
-  $script:ring = $null
+  $script:ring = $null; $script:autoAt = $null
 }
-function Send-RingAnswer([bool]$yes) {
+function Send-RingAnswer([bool]$yes, [bool]$auto = $false) {
   $r = $script:ring
   if (-not $r) { return }
   Stop-Ring
-  $script:answerOpen = $yes; $script:answerUrl = [string]$r.url
+  $script:answerOpen = $yes; $script:answerUrl = [string]$r.url; $script:answerAuto = $auto
   Say $(if ($yes) { "Answering " + $r.from + ": the meeting opens in a moment." } else { "Declined the call from " + $r.from + "." }) $(if ($yes) { "Green" } else { "Gray" })
   $key = Get-Key
-  if (-not $key) { if ($yes) { Open-Meeting $script:answerUrl }; return }
+  if (-not $key) { if ($yes) { Open-Meeting $script:answerUrl $auto }; return }
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
   $web = New-Object System.Net.WebClient
   $web.Headers["Authorization"] = "Bearer $key"; $web.Headers["User-Agent"] = "WakeListener"; $web.Headers["Content-Type"] = "application/json"; $web.Encoding = [Text.Encoding]::UTF8
@@ -1049,22 +1107,33 @@ function Start-VideoCall {
   $key = Get-Key
   if (-not $key) { Say "Connect to Project Check-in first, then start a video call." DarkYellow; $script:connectRequested = $true; return }
   $headers = @{ Authorization = "Bearer $key"; "User-Agent" = "WakeListener" }
+  Set-DeviceHeaders $headers
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  try { $team = @((Invoke-RestMethod -Uri $MeetUrl -Headers $headers -TimeoutSec 10).teammates) }
+  try { $list = Invoke-RestMethod -Uri $MeetUrl -Headers $headers -TimeoutSec 10; $team = @($list.teammates); $rooms = @($list.devices | Where-Object { $_ }) }
   catch { Say ("Couldn't get your teammates from Project Check-in (" + (Why $_) + "). Try again in a moment.") DarkYellow; return }
-  $names = [string[]]@($team | ForEach-Object { [string]$_.name }); $ids = [string[]]@($team | ForEach-Object { [string]$_.id })
+  # Teammates, then the rooms and other PCs online (yours too: call the conference room from your desk).
+  $names = [string[]]@(@($team | ForEach-Object { [string]$_.name }) + @($rooms | ForEach-Object { "Room: " + [string]$_.name }))
+  $ids = [string[]]@(@($team | ForEach-Object { [string]$_.id }) + @($rooms | ForEach-Object { "d:" + [string]$_.id }))
   $pick = Get-PickResult ([WakeUi.CallPicker]::Pick($names, $ids, $pill.Left, $pill.Top + $pill.Height + 8))
   if ($pick.kind -eq "cancel") { return }
-  $body = @{ with = @($pick.ids) } | ConvertTo-Json -Compress
+  $body = @{ with = @($pick.ids); devices = @($pick.devices) } | ConvertTo-Json -Compress
   try { $r = Invoke-RestMethod -Uri $MeetUrl -Method Post -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15 }
   catch { Say ("The call didn't start (" + (Why $_) + "). Nobody was rung; try again.") DarkYellow; return }
   Say (Get-StartedWords $r) Green
   Open-Meeting ([string]$r.url)
 }
+# Hang up: the meeting's window closes, which leaves the meeting (the others carry on).
+function Stop-Meeting {
+  $w = [WakeListenerWindows.Browser]::Find($AssistantTitle)
+  if ($w -ne [IntPtr]::Zero -and ([WakeListenerWindows.Browser]::TitleOf($w) -like "*· Meeting")) {
+    [void][WakeListenerWindows.Browser]::Close($w); Say "Hung up: the meeting window closed." Gray
+  } else { Say "No meeting window to hang up." DarkGray }
+}
 # The meeting, in its own app window (larger than Smokey's phone-sized one). Its title starts "On a call · Assistant",
 # so the listener treats it as a call: the phrase is ignored and the button shows In a meeting.
-function Open-Meeting([string]$u) {
+function Open-Meeting([string]$u, [bool]$auto = $false) {
   if (-not (Test-MeetingUrl $u $Site)) { Say "That call's meeting link didn't look right, so it wasn't opened." DarkYellow; return }
+  $u = Add-MeetingDevice $u (Get-DeviceName) $auto
   if ($env:WAKE_LISTENER_FAKE_MIC) { Write-Host "(test run: the meeting would open now)"; return }
   $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
   $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -1128,7 +1197,7 @@ function Update-Pill {
     elseif ($script:lastStartError -and -not $script:micName) { "problem", "Engine stopped" }   # a mic, but listen.py failed
     elseif (-not $script:micName -or -not $script:ears) { "setup", "Starting" }
     else { "listening", "Sleeping" }
-  $action = if ($script:setupNeeded -or $state -in @("updating", "ringing", "meeting") -or $script:stopState) { "" } elseif ($script:assistantOpen) { "Stop" } else { "Start" }
+  $action = if ($state -eq "meeting") { "Hang up" } elseif ($script:setupNeeded -or $state -in @("updating", "ringing") -or $script:stopState) { "" } elseif ($script:assistantOpen) { "Stop" } else { "Start" }
   $lvl = if ($state -eq "listening") { [int]([Math]::Round([Math]::Min(100, [Math]::Max(0, $script:level)) / 10) * 10) } else { -1 }
   # The notice strip: an update first (it needs him), else an open SmokeMonitor incident.
   if ($script:updateState -eq "updated" -and (Get-Date) -gt $script:updatedUntil) { $script:updateState = $null }
@@ -1163,6 +1232,7 @@ function Step-Pill {
       "answer" { Send-RingAnswer $true }
       "decline" { Send-RingAnswer $false }
       "video" { Start-VideoCall }
+      "hangup" { Stop-Meeting }
       "hide" { Set-PillShown $false }
       "restore" { Set-PillShown $true }
       "front" {
@@ -1505,6 +1575,22 @@ $monitorItem.add_Click({
   Say $(if ($on) { "$MonitorName alerts: on. Open incidents show on the button." } else { "$MonitorName alerts: off." }) DarkGray
 })
 $script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count - 2, $monitorItem) | Out-Null
+# This PC as a room or device: its name in everyone's Video call picker, and whether it answers calls by itself.
+$deviceItem = New-Object System.Windows.Forms.MenuItem("This PC's name for calls: " + (Get-DeviceName) + "...")
+$deviceItem.add_Click({
+  Add-Type -AssemblyName Microsoft.VisualBasic
+  $n = [Microsoft.VisualBasic.Interaction]::InputBox("The name others see when they call this PC (for example Conference Room). Calling it rings only this PC.", "This PC's name for calls", (Get-DeviceName))
+  if ($n -and $n.Trim()) { $clean = Get-CleanDeviceName $n $env:COMPUTERNAME; Set-Setting "device-name" $clean; $deviceItem.Text = "This PC's name for calls: $clean..."; Say "This PC is called $clean for calls now." DarkGray }
+})
+$script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count - 2, $deviceItem) | Out-Null
+$autoItem = New-Object System.Windows.Forms.MenuItem("Answer calls by itself (a room PC)")
+$autoItem.Checked = Get-AutoAnswer
+$autoItem.add_Click({
+  $on = -not $autoItem.Checked; $autoItem.Checked = $on
+  Set-Setting "auto-answer" $(if ($on) { "yes" } else { "no" })
+  Say $(if ($on) { "This PC answers calls by itself now, after one ring, with camera and mic on." } else { "This PC rings and waits for you to answer." }) DarkGray
+})
+$script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count - 2, $autoItem) | Out-Null
 
 # The version, at the top of the menu (the tray icon's and Floating Smokey's).
 $versionItem = New-Object System.Windows.Forms.MenuItem("Wake listener $Version")

@@ -313,7 +313,7 @@ namespace WakeUi {
             if (action.Length > 0) {
               var size = g.MeasureString(action, bf);
               actionBox = new Rectangle(closeBox.X - S(6) - (int)size.Width - S(20), S(11), (int)size.Width + S(20), S(28));
-              var stop = action == "Stop";
+              var stop = action == "Stop" || action == "Hang up";
               using (var p = Round(actionBox, S(14)))
               using (var b = new SolidBrush(stop ? Color.FromArgb(190, 18, 60) : Color.FromArgb(234, 88, 12))) g.FillPath(b, p);
               g.DrawString(action, bf, Brushes.White, actionBox.X + S(10), actionBox.Y + (actionBox.Height - size.Height) / 2);
@@ -414,7 +414,7 @@ namespace WakeUi {
       if (closeBox.Contains(p)) return "Hide the floating button (bring it back from the tray icon)";
       if (videoBox.Contains(p)) return "Start a video call: pick teammates, or a new meeting";
       if (arrowBox.Contains(p)) return Expanded ? "Smaller view" : "Larger view";
-      if (actionBox.Contains(p)) return action == "Stop" ? "End the conversation" : "Talk to Smokey";
+      if (actionBox.Contains(p)) return action == "Stop" ? "End the conversation" : action == "Hang up" ? "Hang up: leave the meeting (its window closes)" : "Talk to Smokey";
       return "";
     }
     protected override void OnMouseMove(MouseEventArgs e) {
@@ -433,7 +433,7 @@ namespace WakeUi {
       else if (closeBox.Contains(e.Location)) Clicks.Enqueue("hide");
       else if (windowBox.Contains(e.Location)) Clicks.Enqueue("front");
       else if (videoBox.Contains(e.Location)) Clicks.Enqueue("video");
-      else if (actionBox.Contains(e.Location)) Clicks.Enqueue(action == "Stop" ? "stop" : "start");
+      else if (actionBox.Contains(e.Location)) Clicks.Enqueue(action == "Stop" ? "stop" : action == "Hang up" ? "hangup" : "start");
       else if (noticeBox.Contains(e.Location)) Clicks.Enqueue("notice");
       else if (Expanded && LinkAt(e.Location) != null) Clicks.Enqueue("open|" + LinkAt(e.Location));
       else if (arrowBox.Contains(e.Location)) { Expanded = !Expanded; Clicks.Enqueue("expanded|" + (Expanded ? "1" : "0")); Render(); }
@@ -458,13 +458,13 @@ namespace WakeUi {
         f.Text = "Video call"; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = false; f.MinimizeBox = false;
         f.StartPosition = FormStartPosition.Manual; f.TopMost = true; f.ShowInTaskbar = true; f.AutoScaleMode = AutoScaleMode.Dpi;
         f.Font = new Font("Segoe UI", 10f); f.ClientSize = new Size(300, 356);
-        var label = new Label { Text = "Who should Smokey ring?", Left = 12, Top = 10, Width = 276, Height = 22 };
-        var list = new CheckedListBox { Left = 12, Top = 36, Width = 276, Height = 222, CheckOnClick = true, IntegralHeight = false, AccessibleName = "Teammates to ring" };
+        var label = new Label { Text = "Who or which room should Smokey ring?", Left = 12, Top = 10, Width = 276, Height = 22 };
+        var list = new CheckedListBox { Left = 12, Top = 36, Width = 276, Height = 222, CheckOnClick = true, IntegralHeight = false, AccessibleName = "Teammates and rooms to ring" };
         list.Items.AddRange(names);
         var call = new Button { Text = "Call", Left = 12, Top = 268, Width = 86, Height = 32, Enabled = false };
         var meeting = new Button { Text = "New meeting", Left = 104, Top = 268, Width = 110, Height = 32 };
         var cancel = new Button { Text = "Cancel", Left = 220, Top = 268, Width = 68, Height = 32, DialogResult = DialogResult.Cancel };
-        var note = new Label { Text = names.Length == 0 ? "No teammates to ring: start a new meeting instead." : "New meeting rings nobody; ring people from inside it.", Left = 12, Top = 306, Width = 276, Height = 44, ForeColor = SystemColors.GrayText };
+        var note = new Label { Text = names.Length == 0 ? "No teammates or rooms to ring: start a new meeting instead." : "New meeting rings nobody; ring people from inside it.", Left = 12, Top = 306, Width = 276, Height = 44, ForeColor = SystemColors.GrayText };
         string answer = "cancel";
         list.ItemCheck += (o, e) => { int n = list.CheckedItems.Count + (e.NewValue == CheckState.Checked ? 1 : -1); call.Enabled = n > 0; call.Text = n > 1 ? "Call " + n : "Call"; };
         call.Click += (o, e) => {
