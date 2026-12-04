@@ -24,7 +24,7 @@
 
 param([switch]$Test, [switch]$Preview, [switch]$Picker, [string]$Theme = "", [string]$Save = "")
 
-$Version = "6.21.0"
+$Version = "6.22.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -307,6 +307,26 @@ function Get-NewRing($ringing, $handled) {
   foreach ($r in @($ringing)) { if ($r -and $r.id -and -not $handled.ContainsKey([string]$r.id)) { return $r } }
   return $null
 }
+# Why the meeting spaces couldn't be read, in words that say what to do.
+function Get-SpaceProblem([string]$why) {
+  if ($why -match "401") { return "Smokey's key was refused: connect again from the button" }
+  if ($why -match "404") { return "This needs a newer Project Check-in" }
+  if ($why -match "timed out|timeout") { return "Project Check-in took too long to answer: try again" }
+  return "Couldn't reach Project Check-in: check you're online, then try again"
+}
+# What the meeting-space submenu shows under "Not a meeting space": the spaces, or why there are none and Try again.
+function Get-SpaceMenuRows($spaces, [string]$current, [string]$currentName, [string]$problem, [bool]$reading, [bool]$hasKey) {
+  $rows = @()
+  $list = @($spaces | Where-Object { $_ -and $_.id })
+  if (-not $list.Count -and $current) { $list = @([pscustomobject]@{ id = $current; name = $currentName }) }
+  foreach ($sp in $list) { $rows += ,@("space", [string]$sp.id, [string]$sp.name) }
+  if (-not @($spaces | Where-Object { $_ -and $_.id }).Count) {
+    if (-not $hasKey) { $rows += ,@("note", "", "Connect to Project Check-in first") }
+    elseif ($reading -and -not $problem) { $rows += ,@("note", "", "Reading the spaces…") }
+    else { $rows += ,@("note", "", $(if ($problem) { $problem } else { "Reading the spaces…" })); $rows += ,@("retry", "", "Try again") }
+  }
+  return ,$rows
+}
 # The Video call picker's answer: "call|id,d:id,s:id" rings those teammates and people's PCs (d:), into a meeting room's
 # call when one is picked (s:, at most one: the room itself is never rung, its screen joins by itself); "new" is a
 # meeting on its own, anything else is cancelled.
@@ -550,6 +570,12 @@ if ($Test) {
   $cases += ,@("picker: rooms, people and PCs each under a heading", ($pickRows.ids -join ","), "h:rooms,s:conf,h:people,peyton-hall,h:pcs,d:groza-f0e57b")
   $cases += ,@("picker: a PC shows whose it is", $pickRows.names[5], "GROZA`tYour PC")
   $cases += ,@("picker: only people needs no heading", ((Get-PickRows ([pscustomobject]@{ teammates = @([pscustomobject]@{ id = "wh"; name = "WH" }) })).ids -join ","), "wh")
+  $cases += ,@("spaces: the list, not a failure", ((Get-SpaceMenuRows @([pscustomobject]@{ id = "sp-aaaaaaaa"; name = "General" }) "" "" "" $false $true) | ForEach-Object { $_[0] + ":" + $_[2] }) -join ",", "space:General")
+  $cases += ,@("spaces: a failure says what to do, with Try again", ((Get-SpaceMenuRows @() "" "" (Get-SpaceProblem "The operation has timed out") $false $true) | ForEach-Object { $_[0] + ":" + $_[2] }) -join ",", "note:Project Check-in took too long to answer: try again,retry:Try again")
+  $cases += ,@("spaces: offline", (Get-SpaceProblem "Unable to connect to the remote server"), "Couldn't reach Project Check-in: check you're online, then try again")
+  $cases += ,@("spaces: a refused key", (Get-SpaceProblem "(401) Unauthorized"), "Smokey's key was refused: connect again from the button")
+  $cases += ,@("spaces: the saved space stays while reading", ((Get-SpaceMenuRows @() "sp-bbbbbbbb" "Conference Room" "" $true $true) | ForEach-Object { $_[0] + ":" + $_[2] }) -join ",", "space:Conference Room,note:Reading the spaces…")
+  $cases += ,@("spaces: not connected", ((Get-SpaceMenuRows @() "" "" "" $false $false) | ForEach-Object { $_[2] }) -join ",", "Connect to Project Check-in first")
   $cases += ,@("video: going into a room", (Get-StartedWords ([pscustomobject]@{ room = "Conference Room"; ringing = @("Peyton Hall") })), "Going into Conference Room and ringing Peyton Hall into it.")
   $cases += ,@("rooms: this PC's id", ([string](Test-DeviceId (New-DeviceId "ZACK-DESKTOP")) + "|" + ((New-DeviceId "ZACK-DESKTOP") -replace '-[0-9a-f]{6}$', '')), "True|zack-desktop")
   $cases += ,@("rooms: an odd PC name still makes an id", [string](Test-DeviceId (New-DeviceId "!!")), "True")
@@ -1167,7 +1193,31 @@ function Step-Monitor {
   $web.Headers["Authorization"] = "Bearer $key"; $web.Headers["User-Agent"] = "WakeListener"; $web.Encoding = [Text.Encoding]::UTF8
   $script:monitorTask = $web.DownloadStringTaskAsync($MonitorUrl)
 }
-# Meeting calls: Project Check-in rings this person's Smokey. Asked every 4 seconds while connected (the same key).
+# The team's meeting spaces, for "Make this a meeting space": read in the background every two minutes (and at once
+# when asked), so the menu opens straight away with the last list. 6.22: it used to read while the menu opened, with
+# five seconds to answer, and any failure showed only "Couldn't read the spaces just now".
+$script:spaceList = @(); $script:spaceProblem = ""; $script:spaceAt = [datetime]::MinValue; $script:spaceTask = $null
+function Step-Spaces([bool]$now = $false) {
+  $t = $script:spaceTask
+  if ($t -and $t.IsCompleted) {
+    $script:spaceTask = $null
+    if ($t.Status -eq "RanToCompletion") {
+      try { $script:spaceList = @(($t.Result | ConvertFrom-Json).spaces | Where-Object { $_ -and $_.id }); $script:spaceProblem = $(if ($script:spaceList.Count) { "" } else { "Project Check-in has no meeting spaces yet: add one on its Meet page" }) }
+      catch { $script:spaceProblem = "Project Check-in's answer couldn't be read: try again" }
+    } else { $script:spaceProblem = Get-SpaceProblem "$($t.Exception.InnerException)"; Say ("Couldn't read the meeting spaces: " + $script:spaceProblem + ".") DarkYellow }
+    $t.Dispose()
+  }
+  if ($script:spaceTask -or (-not $now -and ((Get-Date) - $script:spaceAt).TotalSeconds -lt 120)) { return }
+  $key = Get-Key
+  if (-not $key) { $script:spaceProblem = "Connect to Project Check-in first"; return }
+  $script:spaceAt = Get-Date
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $web = New-Object System.Net.WebClient
+  $h = @{}; Set-DeviceHeaders $h
+  $web.Headers["Authorization"] = "Bearer $key"; $web.Headers["User-Agent"] = "WakeListener"; $web.Encoding = [Text.Encoding]::UTF8
+  foreach ($k in $h.Keys) { $web.Headers[$k] = [string]$h[$k] }
+  $script:spaceTask = $web.DownloadStringTaskAsync($MeetUrl)
+}
 # A call rings here once: the ring only. It's answered only by a click on Answer (6.18.3: no spoken yes, which heard
 # yes in background noise and the ring itself and answered GROZA with nobody there; no answering by itself), and
 # otherwise rings until Project Check-in gives up and it's a missed call. Answering opens the meeting in its own app window. A call answered
@@ -1429,6 +1479,7 @@ function Update-Pill {
 function Step-Pill {
   Step-Glance
   Step-Monitor
+  Step-Spaces
   Step-Calls
   $click = $null
   while ($pill.Clicks.TryDequeue([ref]$click)) {
@@ -1800,38 +1851,48 @@ function Set-MeetingSpace([string]$id, [string]$name) {
   Set-Setting "meeting-space" $id; Set-Setting "meeting-space-name" $name
   Say $(if ($id) { "This PC is the $name meeting space now: it joins whenever someone is in $name, with camera and mic on, and leaves when they go. It's only that space: nobody can call it, and it never rings." } else { "This PC isn't a meeting space now: others can call it again, and calls ring and wait for you." }) DarkGray
 }
-function Update-SpaceMenu([bool]$fetch = $true) {
+function Update-SpaceMenu {
   $spaceItem.MenuItems.Clear()
   $current = Get-MeetingSpace
   $none = New-Object System.Windows.Forms.MenuItem("Not a meeting space")
   $none.RadioCheck = $true; $none.Checked = -not $current
   $none.add_Click({ Set-MeetingSpace "" "" })
   $spaceItem.MenuItems.Add($none) | Out-Null
-  $key = Get-Key
-  $spaces = @()
-  if ($key -and $fetch) {
-    $headers = @{ Authorization = "Bearer $key"; "User-Agent" = "WakeListener" }
-    Set-DeviceHeaders $headers
-    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $spaces = @((Invoke-RestMethod -Uri $MeetUrl -Headers $headers -TimeoutSec 5).spaces | Where-Object { $_ -and $_.id }) } catch { }
-  }
-  if (-not $spaces.Count -and $current) { $spaces = @([pscustomobject]@{ id = $current; name = (Get-Setting "meeting-space-name") }) }
-  foreach ($sp in $spaces) {
-    $item = New-Object System.Windows.Forms.MenuItem([string]$sp.name)
-    $item.RadioCheck = $true; $item.Checked = ([string]$sp.id -eq $current)
-    $item.Tag = "$($sp.id)|$($sp.name)"
-    $item.add_Click({ param($sender) $parts = ([string]$sender.Tag).Split("|", 2); Set-MeetingSpace $parts[0] $parts[1] })
+  foreach ($row in (Get-SpaceMenuRows $script:spaceList $current (Get-Setting "meeting-space-name") $script:spaceProblem ([bool]$script:spaceTask) ([bool](Get-Key)))) {
+    if ($row[0] -eq "space") {
+      $item = New-Object System.Windows.Forms.MenuItem($row[2])
+      $item.RadioCheck = $true; $item.Checked = ($row[1] -eq $current)
+      $item.Tag = "$($row[1])|$($row[2])"
+      $item.add_Click({ param($sender) $parts = ([string]$sender.Tag).Split("|", 2); Set-MeetingSpace $parts[0] $parts[1] })
+    } elseif ($row[0] -eq "retry") {
+      $item = New-Object System.Windows.Forms.MenuItem($row[2])
+      $item.add_Click({ $script:spaceProblem = ""; Step-Spaces $true; Say "Reading the meeting spaces again: open the menu in a moment." DarkGray })
+    } else { $item = New-Object System.Windows.Forms.MenuItem($row[2]); $item.Enabled = $false }
     $spaceItem.MenuItems.Add($item) | Out-Null
   }
-  if (-not $spaces.Count) {
-    $why = New-Object System.Windows.Forms.MenuItem($(if ($key) { "Couldn't read the spaces just now" } else { "Connect to Project Check-in first" }))
-    $why.Enabled = $false
-    $spaceItem.MenuItems.Add($why) | Out-Null
-  }
 }
-# At start, from what was saved (no wait on the network); read afresh each time the menu opens.
-Update-SpaceMenu $false
-$spaceItem.add_Popup({ Update-SpaceMenu })
+# The menu shows the last list straight away and asks for a fresh one (it's there the next time it opens).
+Update-SpaceMenu
+$spaceItem.add_Popup({ Update-SpaceMenu; if (((Get-Date) - $script:spaceAt).TotalSeconds -ge 30) { Step-Spaces $true } })
 $script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count - 2, $spaceItem) | Out-Null
+# Appearance (6.22): System (follows Windows' light or dark apps, and switches when Windows does), Light or Dark, for the
+# floating Smokey, its panel, the Video call picker and the call windows. Saved as a setting.
+function Get-Appearance { $a = Get-Setting "appearance"; if ($a -in @("light", "dark")) { return $a } else { return "system" } }
+function Set-Appearance([string]$a) {
+  if ($a -notin @("system", "light", "dark")) { $a = "system" }
+  Set-Setting "appearance" $a; [WakeUi.Ltg]::Choice = $a
+  foreach ($mi in $appearanceItem.MenuItems) { $mi.Checked = ([string]$mi.Tag -eq $a) }
+  Say ("Appearance: " + $(if ($a -eq "system") { "System (follows Windows)" } else { (Get-Culture).TextInfo.ToTitleCase($a) }) + ".") DarkGray
+}
+$appearanceItem = New-Object System.Windows.Forms.MenuItem("Appearance")
+foreach ($choice in @(@("system", "System (follows Windows)"), @("light", "Light"), @("dark", "Dark"))) {
+  $mi = New-Object System.Windows.Forms.MenuItem($choice[1]); $mi.RadioCheck = $true; $mi.Tag = $choice[0]
+  $mi.add_Click({ param($sender) Set-Appearance ([string]$sender.Tag) })
+  $appearanceItem.MenuItems.Add($mi) | Out-Null
+}
+[WakeUi.Ltg]::Choice = Get-Appearance
+foreach ($mi in $appearanceItem.MenuItems) { $mi.Checked = ([string]$mi.Tag -eq (Get-Appearance)) }
+$script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count - 2, $appearanceItem) | Out-Null
 
 # The version, at the top of the menu (the tray icon's and Floating Smokey's).
 $versionItem = New-Object System.Windows.Forms.MenuItem("Wake listener $Version")

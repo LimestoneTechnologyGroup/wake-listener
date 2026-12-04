@@ -99,8 +99,13 @@ namespace WakeUi {
       ShadowAlpha = 6, Dark = true                           // --ltg-shadow-pop (dark): 0 12px 32px -12px rgb(0 0 0 / 0.7)
     };
 
-    /// <summary>Follows Windows' app setting (Settings > Personalization > Colors): light, or Dusk Neutral when apps are dark.</summary>
+    /// <summary>The Appearance choice from the tray menu: "system" (follow Windows), "light" or "dark".</summary>
+    public static string Choice = "system";
+    /// <summary>The Appearance choice, or with System, Windows' app setting (Settings > Personalization > Colors):
+    /// light, or Dusk Neutral when apps are dark. Forms check it every few seconds, so a change shows at once.</summary>
     public static Ltg Current() {
+      if (Choice == "light") return Light;
+      if (Choice == "dark") return DuskNeutral;
       try {
         using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")) {
           var v = k == null ? null : k.GetValue("AppsUseLightTheme");
