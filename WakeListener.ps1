@@ -20,10 +20,11 @@
 # Run it: double-click "Start wake listener.cmd". Quit from the tray icon.
 # Check it without a microphone: WakeListener.ps1 -Test
 # See the floating button with sample items (nothing else starts): WakeListener.ps1 -Preview [-Theme light|dark] [-Save file.png]
+# The Video call picker the same way: WakeListener.ps1 -Preview -Picker [-Theme light|dark] [-Save file.png]
 
-param([switch]$Test, [switch]$Preview, [string]$Theme = "", [string]$Save = "")
+param([switch]$Test, [switch]$Preview, [switch]$Picker, [string]$Theme = "", [string]$Save = "")
 
-$Version = "6.19.0"
+$Version = "6.20.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -429,9 +430,24 @@ function New-SamplePill([string]$theme, [bool]$expanded) {
   return $p
 }
 
+# The Video call picker's sample people and rooms (rooms are the "d:" ids, as Start-VideoCall sends them).
+$SamplePickNames = [string[]]@("Caleb Stone", "Leah Moore", "Peyton Hall", "WH", "Room: GROZA (Zack's)", "Room: LTG-03 (Zack's)")
+$SamplePickIds = [string[]]@("caleb-stone", "leah-moore", "peyton-hall", "wh", "d:groza", "d:ltg-03")
+
 if ($Preview) {
   Add-Type -Namespace WakeListenerPreview -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
   [void][WakeListenerPreview.Native]::SetProcessDPIAware()
+  if ($Picker) {
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    Add-Type -Path (Join-Path $PSScriptRoot "WakeUi.cs") -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Speech
+    if ($Save) {
+      $scale = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero).DpiX / 96
+      ([WakeUi.CallPicker]::Sample($SamplePickNames, $SamplePickIds, $scale, $(if ($Theme) { $Theme } else { "light" }), [int[]]@(2, 4))).Save($Save, [System.Drawing.Imaging.ImageFormat]::Png); "Saved $Save"; exit 0
+    }
+    $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    "Picker answered: " + [WakeUi.CallPicker]::Pick($SamplePickNames, $SamplePickIds, $area.Left + 200, $area.Top + 120) + " (nobody was rung)"
+    exit 0
+  }
   $p = New-SamplePill $Theme $true
   if ($Save) {
     $p.Location = New-Object System.Drawing.Point(-8000, -8000); $p.Render()
@@ -664,6 +680,16 @@ if ($Test) {
       $sp.Dispose()
     } }
   } catch { "pill: " + $_.Exception.Message + "   <-- WRONG"; $ok = $false }
+  # The Video call picker: every word fits at 100%, 125% and 150% display scaling, and it draws in both themes.
+  try {
+    foreach ($sc in @(1.0, 1.25, 1.5)) {
+      $long = [string[]]($SamplePickNames + "Room: Conference Room (World Headquarters)")
+      $over = [WakeUi.CallPicker]::Overflow($long, [string[]]($SamplePickIds + "d:conf"), $sc)
+      foreach ($th in @("light", "dark")) { [void][WakeUi.CallPicker]::Sample($SamplePickNames, $SamplePickIds, $sc, $th, [int[]]@(2)) }
+      "{0,-8} picker: fits at {1}%{2}" -f $(if ($over) { "WRONG" } else { "ok" }), ($sc * 100), $(if ($over) { ": " + $over } else { "" })
+      if ($over) { $ok = $false }
+    }
+  } catch { "picker: " + $_.Exception.Message + "   <-- WRONG"; $ok = $false }
   if ($ok) { exit 0 } else { exit 1 }
 }
 

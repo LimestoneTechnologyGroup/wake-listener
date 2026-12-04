@@ -37,6 +37,7 @@ namespace WakeUi {
     public static readonly Color StateNeutral = C(0xbcbec0);  // --ltg-neutral (Dusk Neutral)
 
     // ---- Type (p.11): Segoe UI Variable / Segoe UI stands in for Sora on the desktop, at the scale's sizes (px) ----
+    public const float SizeH3 = 17f;      // --ltg-size-h3: a dialog's title
     public const float SizeTitle = 15f;   // --ltg-size-nav: the name on the navigation header
     public const float SizeLabel = 14f;   // --ltg-size-label: section headings and button labels
     public const float SizeBody = 14f;    // --ltg-size-body (compact density): rows
@@ -51,6 +52,8 @@ namespace WakeUi {
     public Color NavTop, NavBottom, NavText, NavTextSecondary, NavIcon, NavDivider, NavHover;
     public Color Surface, Subtle, Hover, Divider, ControlStrong, Text, TextSecondary, Heading, Link;
     public Color Action, ActionHover, OnAction;
+    // On the working surface: the primary button, the ticked box, the selected row, focus and disabled.
+    public Color Primary, PrimaryHover, OnPrimary, Check, OnCheck, Selected, ControlBorder, Focus, Disabled, DisabledText, DisabledBorder;
     public Color Ok, OkSurface, Warn, WarnSurface, Bad, BadSurface, Info, InfoSurface, Neutral, NeutralSurface;
     public int ShadowAlpha;
     public bool Dark;
@@ -69,6 +72,10 @@ namespace WakeUi {
       Bad = C(0xaa293d), BadSurface = C(0xfff0f2),            // --ltg-danger / --ltg-danger-surface
       Info = C(0x245c80), InfoSurface = C(0xedf3f7),          // --ltg-info / --ltg-info-surface
       Neutral = C(0x536674), NeutralSurface = C(0xedf3f7),    // --ltg-neutral / --ltg-neutral-surface
+      Primary = C(0x102b46), PrimaryHover = C(0x1b3f63), OnPrimary = C(0xffffff), // --ltg-action / -hover / --ltg-on-action
+      Check = C(0x102b46), OnCheck = C(0xffffff), Selected = C(0xe3eef6),   // a ticked box in the action colour; --ltg-selected
+      ControlBorder = C(0x718393), Focus = C(0x245c80),                     // --ltg-control-border / --ltg-focus
+      Disabled = C(0xedf3f7), DisabledText = C(0x6b7c89), DisabledBorder = C(0xd4dee6), // --ltg-disabled / -text / -border
       ShadowAlpha = 4, Dark = false                           // --ltg-shadow-pop: 0 12px 32px -12px rgb(16 43 70 / 0.28)
     };
     /// <summary>Dusk Neutral (dark): tokens.css [data-dark-theme="dusk-neutral"].</summary>
@@ -85,6 +92,10 @@ namespace WakeUi {
       Bad = C(0xfcafb8), BadSurface = C(0x442a2e),            // --ltg-danger / --ltg-danger-surface
       Info = C(0xa1d1f4), InfoSurface = C(0x213848),          // --ltg-info / --ltg-info-surface
       Neutral = C(0xbcbec0), NeutralSurface = C(0x2e2f32),    // --ltg-neutral / --ltg-neutral-surface
+      Primary = C(0x90c5e9), PrimaryHover = C(0xa3d9fd), OnPrimary = C(0x0a2230), // --ltg-action / -hover / --ltg-on-action
+      Check = C(0x90c5e9), OnCheck = C(0x0a2230), Selected = C(0x363f48),   // a ticked box in the action colour; --ltg-selected
+      ControlBorder = C(0x8a8c8f), Focus = C(0xa0d2f3),                     // --ltg-control-border / --ltg-focus
+      Disabled = C(0x2c2d30), DisabledText = C(0x96989b), DisabledBorder = C(0x404145), // --ltg-disabled / -text / -border
       ShadowAlpha = 6, Dark = true                           // --ltg-shadow-pop (dark): 0 12px 32px -12px rgb(0 0 0 / 0.7)
     };
 
@@ -896,38 +907,340 @@ namespace WakeUi {
   }
 
   /// <summary>
-  /// The Video call picker: tick the teammates to ring and choose Call, or New meeting for one on its own.
-  /// Answers "call|id,id", "new" or "cancel". Words on every button; Enter calls, Esc cancels.
+  /// The Video call picker: tick the teammates and rooms to ring and choose Call, or New meeting for one on its own.
+  /// Answers "call|id,id", "new" or "cancel". Drawn with the Limestone design system (class Ltg): the navigation
+  /// gradient header with the title and a close x, people and rooms as 48px rows (an initials circle for a person,
+  /// a screen for a room, with "Room" written under it) that show a ticked box and a tinted fill when chosen, a
+  /// primary Call, a secondary New meeting and a quiet Cancel. Every word is measured: nothing is cut off; the
+  /// dialog grows to fit long names (up to a limit) and the list scrolls past seven rows.
+  /// Keyboard: Up and Down move between rows, Space ticks, Tab moves to the buttons, Enter calls, Esc cancels.
   /// </summary>
   public static class CallPicker {
     public static string Pick(string[] names, string[] ids, int x, int y) {
-      using (var f = new Form()) {
-        f.Text = "Video call"; f.FormBorderStyle = FormBorderStyle.FixedDialog; f.MaximizeBox = false; f.MinimizeBox = false;
-        f.StartPosition = FormStartPosition.Manual; f.TopMost = true; f.ShowInTaskbar = true; f.AutoScaleMode = AutoScaleMode.Dpi;
-        f.Font = new Font("Segoe UI", 10f); f.ClientSize = new Size(300, 356);
-        var label = new Label { Text = "Who or which room should Smokey ring?", Left = 12, Top = 10, Width = 276, Height = 22 };
-        var list = new CheckedListBox { Left = 12, Top = 36, Width = 276, Height = 222, CheckOnClick = true, IntegralHeight = false, AccessibleName = "Teammates and rooms to ring" };
-        list.Items.AddRange(names);
-        var call = new Button { Text = "Call", Left = 12, Top = 268, Width = 86, Height = 32, Enabled = false };
-        var meeting = new Button { Text = "New meeting", Left = 104, Top = 268, Width = 110, Height = 32 };
-        var cancel = new Button { Text = "Cancel", Left = 220, Top = 268, Width = 68, Height = 32, DialogResult = DialogResult.Cancel };
-        var note = new Label { Text = names.Length == 0 ? "No teammates or rooms to ring: start a new meeting instead." : "New meeting rings nobody; ring people from inside it.", Left = 12, Top = 306, Width = 276, Height = 44, ForeColor = SystemColors.GrayText };
-        string answer = "cancel";
-        list.ItemCheck += (o, e) => { int n = list.CheckedItems.Count + (e.NewValue == CheckState.Checked ? 1 : -1); call.Enabled = n > 0; call.Text = n > 1 ? "Call " + n : "Call"; };
-        call.Click += (o, e) => {
-          var picked = new System.Collections.Generic.List<string>();
-          foreach (int i in list.CheckedIndices) picked.Add(ids[i]);
-          answer = "call|" + string.Join(",", picked.ToArray()); f.Close();
-        };
-        meeting.Click += (o, e) => { answer = "new"; f.Close(); };
-        f.Controls.AddRange(new Control[] { label, list, call, meeting, cancel, note });
-        f.AcceptButton = call; f.CancelButton = cancel;
+      using (var f = new PickerForm(names, ids, Ltg.Current(), 0f)) {
         var area = Screen.FromPoint(new Point(x, y)).WorkingArea;
         f.Left = Math.Max(area.Left, Math.Min(x, area.Right - f.Width)); f.Top = Math.Max(area.Top, Math.Min(y, area.Bottom - f.Height));
-        f.Shown += (o, e) => { f.Activate(); list.Focus(); };
         f.ShowDialog();
-        return answer;
+        return f.Answer;
       }
+    }
+    /// <summary>A picture of the picker (for -Test and -Preview): these names, at this display scale (1, 1.25, 1.5),
+    /// "light" or "dark", with these rows ticked.</summary>
+    public static Bitmap Sample(string[] names, string[] ids, float scale, string theme, int[] ticked) {
+      using (var f = new PickerForm(names, ids, theme == "dark" ? Ltg.DuskNeutral : Ltg.Light, scale)) {
+        foreach (var i in ticked ?? new int[0]) f.Toggle(i);
+        var bmp = new Bitmap(f.ClientSize.Width, f.ClientSize.Height, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp)) f.Draw(g);
+        return bmp;
+      }
+    }
+    /// <summary>Whether every word fits at this scale (the self-test): "" or what doesn't.</summary>
+    public static string Overflow(string[] names, string[] ids, float scale) {
+      using (var f = new PickerForm(names, ids, Ltg.Light, scale)) return f.Overflow;
+    }
+  }
+
+  class PickerForm : Form {
+    readonly string[] names, ids, subs;
+    readonly bool[] rooms, picked;
+    readonly Ltg t;
+    readonly float scale;
+    public string Answer = "cancel";
+    public string Overflow = "";
+    const string Title = "Video call", Prompt = "Who or which room should Smokey ring?";
+    string hint;
+    // Layout, in pixels at this scale.
+    int w, head, promptH, listTop, rowH, visible, listH, hintTop, hintH, buttonsTop, h, scroll;
+    Rectangle closeBox, callBox, meetingBox, cancelBox;
+    int hoverRow = -1; Rectangle hoverBox = Rectangle.Empty;
+    // Keyboard focus: a row index, or -2 Call, -3 New meeting, -4 Cancel. Its ring shows once the keyboard is used.
+    int focus = 0; bool keyboard;
+    Point dragFrom; bool dragging;
+
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    public PickerForm(string[] names, string[] ids, Ltg theme, float forcedScale) {
+      t = theme;
+      int n = Math.Min(names.Length, ids.Length);
+      this.names = new string[n]; this.ids = new string[n]; subs = new string[n]; rooms = new bool[n]; picked = new bool[n];
+      for (int i = 0; i < n; i++) {
+        string name = names[i] ?? "";
+        this.ids[i] = ids[i] ?? "";
+        rooms[i] = this.ids[i].StartsWith("d:") || name.StartsWith("Room: ");
+        if (name.StartsWith("Room: ")) name = name.Substring(6);
+        // "GROZA (Zack's)": the room's name, and whose it is under it.
+        string sub = rooms[i] ? "Room" : "";
+        int open = name.LastIndexOf(" (");
+        if (rooms[i] && open > 0 && name.EndsWith(")")) { sub = "Room · " + name.Substring(open + 2, name.Length - open - 3); name = name.Substring(0, open); }
+        this.names[i] = name; subs[i] = sub;
+      }
+      hint = n == 0 ? "No teammates or rooms to ring: start a new meeting instead." : "New meeting rings nobody; ring people from inside it.";
+      FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; TopMost = true; ShowInTaskbar = true;
+      Text = Title; KeyPreview = true; DoubleBuffered = true; AccessibleName = Title + ": " + Prompt;
+      if (forcedScale > 0) scale = forcedScale; else using (var g = CreateGraphics()) scale = g.DpiX / 96f;
+      Measure();
+      ClientSize = new Size(w, h);
+    }
+    protected override CreateParams CreateParams {
+      get { var cp = base.CreateParams; cp.ClassStyle |= 0x00020000; /* drop shadow */ return cp; }
+    }
+    protected override void OnHandleCreated(EventArgs e) {
+      base.OnHandleCreated(e);
+      // Windows 11: the system's rounded corners (and its shadow) on a borderless window.
+      try { int round = 2; DwmSetWindowAttribute(Handle, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, ref round, 4); } catch { }
+    }
+    protected override void OnShown(EventArgs e) { base.OnShown(e); Activate(); }
+
+    int S(float v) { return (int)Math.Round(v * scale); }
+    float F(float v) { return v * scale; }
+    public void Toggle(int i) { if (i >= 0 && i < picked.Length) { picked[i] = !picked[i]; Invalidate(); } }
+    int Count() { int c = 0; foreach (var p in picked) if (p) c++; return c; }
+    string CallWords() { int c = Count(); return c > 1 ? "Call " + c : "Call"; }
+
+    void Measure() {
+      using (var tmp = new Bitmap(1, 1)) using (var g = Graphics.FromImage(tmp))
+      using (var titleF = Ltg.Font(Ltg.SizeH3, true, scale)) using (var label = Ltg.Font(Ltg.SizeLabel, true, scale))
+      using (var body = Ltg.Font(Ltg.SizeBody, false, scale)) using (var bodyStrong = Ltg.Font(Ltg.SizeBody, true, scale))
+      using (var meta = Ltg.Font(Ltg.SizeMeta, false, scale)) {
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        int pad = S(20);
+        // Wide enough for the longest name (up to a limit) and the three buttons side by side.
+        float widest = 0;
+        for (int i = 0; i < names.Length; i++) widest = Math.Max(widest, Math.Max(g.MeasureString(names[i], bodyStrong).Width, g.MeasureString(subs[i], meta).Width));
+        float buttons = g.MeasureString("Cancel", label).Width + g.MeasureString("New meeting", label).Width + g.MeasureString("Call 99", label).Width + 3 * S(32) + 2 * S(8);
+        int need = (int)Math.Ceiling(Math.Max(widest + S(36) + S(16) + S(14) + S(20) + S(16), buttons)) + 2 * pad;
+        w = Math.Max(S(380), Math.Min(S(560), need));
+        head = S(56);
+        int textW = w - 2 * pad;
+        promptH = (int)Math.Ceiling(g.MeasureString(Prompt, label, textW).Height);
+        listTop = head + S(16) + promptH + S(10);
+        rowH = S(48);
+        visible = Math.Max(1, Math.Min(7, names.Length));
+        listH = names.Length == 0 ? S(8) : visible * rowH + S(4);
+        hintTop = listTop + listH + S(12);
+        hintH = (int)Math.Ceiling(g.MeasureString(hint, meta, textW).Height);
+        buttonsTop = hintTop + hintH + S(16);
+        h = buttonsTop + S(36) + S(20);
+        // What doesn't fit (the self-test): a name past the widest the dialog goes, or a word wider than its line.
+        for (int i = 0; i < names.Length; i++) if (g.MeasureString(names[i], bodyStrong).Width > w - 2 * pad - S(36) - S(16) - S(14) - S(20) - S(16) + S(2)) Overflow += names[i] + " is cut short. ";
+        if (buttons > w - 2 * pad + S(1)) Overflow += "The buttons don't fit. ";
+        closeBox = new Rectangle(w - S(12) - S(32), (head - S(32)) / 2, S(32), S(32));
+        var call = g.MeasureString("Call 99", label); var meet = g.MeasureString("New meeting", label); var cancel = g.MeasureString("Cancel", label);
+        callBox = new Rectangle(w - pad - (int)call.Width - S(32), buttonsTop, (int)call.Width + S(32), S(36));
+        meetingBox = new Rectangle(callBox.X - S(8) - (int)meet.Width - S(32), buttonsTop, (int)meet.Width + S(32), S(36));
+        cancelBox = new Rectangle(pad - S(10), buttonsTop, (int)cancel.Width + S(20), S(36));
+      }
+    }
+
+    Rectangle RowBox(int i) { return new Rectangle(S(12), listTop + S(2) + i * rowH - scroll, w - S(24), rowH - S(2)); }
+    int RowAt(Point p) {
+      if (p.Y < listTop || p.Y >= listTop + listH) return -1;
+      for (int i = 0; i < names.Length; i++) if (RowBox(i).Contains(p)) return i;
+      return -1;
+    }
+    void ScrollTo(int i) {
+      int max = Math.Max(0, names.Length * rowH - visible * rowH);
+      if (i * rowH < scroll) scroll = i * rowH;
+      if ((i + 1) * rowH > scroll + visible * rowH) scroll = (i + 1) * rowH - visible * rowH;
+      scroll = Math.Max(0, Math.Min(max, scroll));
+    }
+
+    static GraphicsPath Round(RectangleF r, float radius) {
+      var p = new GraphicsPath(); float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
+      p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+      p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90); p.CloseFigure();
+      return p;
+    }
+    static GraphicsPath Round(Rectangle r, float radius) { return Round(new RectangleF(r.X, r.Y, r.Width, r.Height), radius); }
+
+    protected override void OnPaint(PaintEventArgs e) { Draw(e.Graphics); }
+
+    public void Draw(Graphics g) {
+      g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+      g.Clear(t.Surface);
+      int pad = S(20);
+      using (var titleF = Ltg.Font(Ltg.SizeH3, true, scale)) using (var label = Ltg.Font(Ltg.SizeLabel, true, scale))
+      using (var body = Ltg.Font(Ltg.SizeBody, false, scale)) using (var bodyStrong = Ltg.Font(Ltg.SizeBody, true, scale))
+      using (var meta = Ltg.Font(Ltg.SizeMeta, false, scale)) using (var metaStrong = Ltg.Font(Ltg.SizeMeta, true, scale))
+      using (var textB = new SolidBrush(t.Text)) using (var dimB = new SolidBrush(t.TextSecondary)) using (var headB = new SolidBrush(t.Heading)) {
+        // ---- The header: the navigation gradient, the title and the x ----
+        var hr = new Rectangle(0, 0, w, head);
+        using (var fill = new LinearGradientBrush(new Rectangle(0, -1, w, head + 2), t.NavTop, t.NavBottom, 90f)) g.FillRectangle(fill, hr);
+        using (var gp = new GraphicsPath()) {
+          var gr = new RectangleF(-F(60), -F(70), F(220), F(150)); gp.AddEllipse(gr);
+          using (var glow = new PathGradientBrush(gp) { CenterColor = Ltg.NavGlow, SurroundColors = new[] { Color.FromArgb(0, Ltg.NavGlow) } }) g.FillEllipse(glow, gr);
+        }
+        // A camera before the title, in the navigation's soft blue.
+        using (var pen = new Pen(t.NavIcon, Math.Max(1.5f, 1.7f * scale)) { LineJoin = LineJoin.Round }) {
+          float cx = pad + F(10), cy = head / 2f;
+          using (var cam = Round(new RectangleF(cx - F(10), cy - F(6.5f), F(13.5f), F(13)), F(3))) g.DrawPath(pen, cam);
+          g.DrawPolygon(pen, new[] { new PointF(cx + F(5), cy - F(2)), new PointF(cx + F(10), cy - F(5.5f)), new PointF(cx + F(10), cy + F(5.5f)), new PointF(cx + F(5), cy + F(2)) });
+        }
+        using (var nt = new SolidBrush(t.NavText)) g.DrawString(Title, titleF, nt, pad + F(28), (head - titleF.GetHeight(g)) / 2f);
+        if (hoverBox == closeBox) using (var p = Round(closeBox, F(Ltg.RadiusControl))) using (var hb = new SolidBrush(Color.FromArgb(46, 255, 255, 255))) g.FillPath(hb, p);
+        using (var pen = new Pen(t.NavTextSecondary, Math.Max(1.6f, 1.7f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+          float cx = closeBox.X + closeBox.Width / 2f, cy = closeBox.Y + closeBox.Height / 2f, d = F(5);
+          g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d); g.DrawLine(pen, cx - d, cy + d, cx + d, cy - d);
+        }
+
+        // ---- The question ----
+        g.DrawString(Prompt, label, headB, new RectangleF(pad, head + S(16), w - 2 * pad, promptH + S(2)));
+
+        // ---- The rows ----
+        var state = g.Save();
+        g.SetClip(new Rectangle(0, listTop, w, listH));
+        for (int i = 0; i < names.Length; i++) {
+          var box = RowBox(i);
+          if (box.Bottom < listTop || box.Top > listTop + listH) continue;
+          bool on = picked[i], over = hoverRow == i;
+          if (on || over)
+            using (var p = Round(box, F(Ltg.RadiusControl)))
+            using (var fb = new SolidBrush(on ? t.Selected : t.Subtle)) g.FillPath(fb, p);
+          if (on) using (var p = Round(box, F(Ltg.RadiusControl))) using (var bp = new Pen(t.ControlStrong, Math.Max(1f, scale))) g.DrawPath(bp, p);
+          if (keyboard && focus == i) using (var p = Round(new RectangleF(box.X + F(1.5f), box.Y + F(1.5f), box.Width - F(3), box.Height - F(3)), F(Ltg.RadiusControl - 1))) using (var fp = new Pen(t.Focus, Math.Max(2f, 2f * scale))) g.DrawPath(fp, p);
+          float cy = box.Y + box.Height / 2f;
+          // The tick box (the selected state's shape: never colour alone).
+          var cb = new RectangleF(box.X + S(14), cy - F(10), F(20), F(20));
+          using (var p = Round(cb, F(4))) {
+            if (on) using (var fb = new SolidBrush(t.Check)) g.FillPath(fb, p);
+            else using (var bp = new Pen(t.ControlBorder, Math.Max(1.5f, 1.5f * scale))) g.DrawPath(bp, p);
+          }
+          if (on) using (var tick = new Pen(t.OnCheck, Math.Max(1.8f, 2f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+            g.DrawLines(tick, new[] { new PointF(cb.X + F(5), cb.Y + F(10.5f)), new PointF(cb.X + F(8.5f), cb.Y + F(14)), new PointF(cb.X + F(15), cb.Y + F(6.5f)) });
+          // A person: their initials in a circle. A room: a screen on a stand.
+          float ax = cb.Right + S(14) + F(16), ar = F(16);
+          if (rooms[i]) {
+            using (var p = Round(new RectangleF(ax - ar, cy - ar, 2 * ar, 2 * ar), F(Ltg.RadiusControl))) using (var fb = new SolidBrush(t.InfoSurface)) g.FillPath(fb, p);
+            using (var pen = new Pen(t.Info, Math.Max(1.5f, 1.6f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+              using (var scr = Round(new RectangleF(ax - F(8), cy - F(7), F(16), F(10.5f)), F(2))) g.DrawPath(pen, scr);
+              g.DrawLine(pen, ax, cy + F(3.5f), ax, cy + F(6.5f)); g.DrawLine(pen, ax - F(4), cy + F(7), ax + F(4), cy + F(7));
+            }
+          } else {
+            using (var fb = new SolidBrush(t.NeutralSurface)) g.FillEllipse(fb, ax - ar, cy - ar, 2 * ar, 2 * ar);
+            using (var eb = new Pen(t.Divider, Math.Max(1f, scale))) g.DrawEllipse(eb, ax - ar, cy - ar, 2 * ar, 2 * ar);
+            string ini = Initials(names[i]);
+            var isz = g.MeasureString(ini, metaStrong);
+            using (var ib = new SolidBrush(t.Heading)) g.DrawString(ini, metaStrong, ib, ax - isz.Width / 2f, cy - isz.Height / 2f);
+          }
+          float tx = ax + ar + S(12), tw = box.Right - tx - S(12);
+          var one = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+          if (subs[i].Length > 0) {
+            float nh = bodyStrong.GetHeight(g), sh = meta.GetHeight(g), top = cy - (nh + sh) / 2f;
+            g.DrawString(names[i], bodyStrong, headB, new RectangleF(tx, top, tw, nh + 2), one);
+            g.DrawString(subs[i], meta, dimB, new RectangleF(tx, top + nh, tw, sh + 2), one);
+          } else g.DrawString(names[i], bodyStrong, headB, new RectangleF(tx, cy - bodyStrong.GetHeight(g) / 2f, tw, bodyStrong.GetHeight(g) + 2), one);
+        }
+        g.Restore(state);
+        // More rows than fit: a thin bar shows where the list is, and a hairline marks the edges.
+        if (names.Length > visible) {
+          float total = names.Length * rowH, track = listH - S(8);
+          float bh = Math.Max(F(24), track * visible * rowH / total), by = listTop + S(4) + (track - bh) * scroll / Math.Max(1, total - visible * rowH);
+          using (var p = Round(new RectangleF(w - S(8), by, F(4), bh), F(2))) using (var sb = new SolidBrush(t.ControlBorder)) g.FillPath(sb, p);
+          using (var rule = new Pen(t.Divider, Math.Max(1f, scale))) { g.DrawLine(rule, pad, listTop, w - pad, listTop); g.DrawLine(rule, pad, listTop + listH, w - pad, listTop + listH); }
+        }
+
+        // ---- The hint, in full ----
+        g.DrawString(hint, meta, dimB, new RectangleF(pad, hintTop, w - 2 * pad, hintH + S(2)));
+
+        // ---- The buttons: Cancel (quiet), New meeting (secondary), Call (primary) ----
+        int c = Count();
+        var callNow = new Rectangle(callBox.Right - ((int)g.MeasureString(CallWords(), label).Width + S(32)), callBox.Y, (int)g.MeasureString(CallWords(), label).Width + S(32), callBox.Height);
+        callBox = callNow;
+        bool enabled = c > 0;
+        using (var p = Round(callBox, F(Ltg.RadiusControl))) {
+          using (var fb = new SolidBrush(!enabled ? t.Disabled : hoverBox == callBox ? t.PrimaryHover : t.Primary)) g.FillPath(fb, p);
+          if (!enabled) using (var bp = new Pen(t.DisabledBorder, Math.Max(1f, scale))) g.DrawPath(bp, p);
+          else using (var sheen = new LinearGradientBrush(new Rectangle(callBox.X, callBox.Y - 1, callBox.Width, callBox.Height + 2), Color.FromArgb(31, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f)) g.FillPath(sheen, p);
+        }
+        Centered(g, CallWords(), label, enabled ? t.OnPrimary : t.DisabledText, callBox);
+        using (var p = Round(meetingBox, F(Ltg.RadiusControl))) {
+          using (var fb = new SolidBrush(hoverBox == meetingBox ? t.Subtle : t.Surface)) g.FillPath(fb, p);
+          using (var bp = new Pen(hoverBox == meetingBox ? t.ControlStrong : t.Divider, Math.Max(1f, scale))) g.DrawPath(bp, p);
+        }
+        Centered(g, "New meeting", label, t.Heading, meetingBox);
+        if (hoverBox == cancelBox) using (var p = Round(cancelBox, F(Ltg.RadiusControl))) using (var fb = new SolidBrush(t.Subtle)) g.FillPath(fb, p);
+        Centered(g, "Cancel", label, t.Heading, cancelBox);
+        if (keyboard && focus < -1) {
+          var fbx = focus == -2 ? callBox : focus == -3 ? meetingBox : cancelBox;
+          using (var p = Round(new RectangleF(fbx.X - F(3), fbx.Y - F(3), fbx.Width + F(6), fbx.Height + F(6)), F(Ltg.RadiusControl + 2))) using (var fp = new Pen(t.Focus, Math.Max(2f, 2f * scale))) g.DrawPath(fp, p);
+        }
+        // A hairline round the dialog where Windows draws no rounded frame (Windows 10).
+        using (var edge = new Pen(t.Dark ? t.Divider : Color.FromArgb(60, 16, 43, 70), 1f)) g.DrawRectangle(edge, 0, 0, w - 1, h - 1);
+      }
+    }
+    void Centered(Graphics g, string words, Font f, Color c, Rectangle box) {
+      var sz = g.MeasureString(words, f);
+      using (var b = new SolidBrush(c)) g.DrawString(words, f, b, box.X + (box.Width - sz.Width) / 2f, box.Y + (box.Height - sz.Height) / 2f);
+    }
+    static string Initials(string name) {
+      var parts = name.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+      if (parts.Length == 0) return "?";
+      string a = parts[0].Substring(0, 1), b = parts.Length > 1 && char.IsLetter(parts[parts.Length - 1][0]) ? parts[parts.Length - 1].Substring(0, 1) : "";
+      return (a + b).ToUpperInvariant();
+    }
+
+    void Finish(string answer) { Answer = answer; Close(); }
+    void Call() {
+      if (Count() == 0) return;
+      var chosen = new System.Collections.Generic.List<string>();
+      for (int i = 0; i < picked.Length; i++) if (picked[i]) chosen.Add(ids[i]);
+      Finish("call|" + string.Join(",", chosen.ToArray()));
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e) {
+      base.OnMouseMove(e);
+      if (dragging) { Left += e.X - dragFrom.X; Top += e.Y - dragFrom.Y; return; }
+      int row = RowAt(e.Location);
+      var box = closeBox.Contains(e.Location) ? closeBox : callBox.Contains(e.Location) && Count() > 0 ? callBox : meetingBox.Contains(e.Location) ? meetingBox : cancelBox.Contains(e.Location) ? cancelBox : Rectangle.Empty;
+      if (row != hoverRow || box != hoverBox) { hoverRow = row; hoverBox = box; Cursor = row >= 0 || !box.IsEmpty ? Cursors.Hand : Cursors.Default; Invalidate(); }
+    }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (hoverRow >= 0 || !hoverBox.IsEmpty) { hoverRow = -1; hoverBox = Rectangle.Empty; Invalidate(); } }
+    protected override void OnMouseDown(MouseEventArgs e) {
+      base.OnMouseDown(e);
+      if (e.Button == MouseButtons.Left && e.Y < head && !closeBox.Contains(e.Location)) { dragging = true; dragFrom = e.Location; }
+    }
+    protected override void OnMouseUp(MouseEventArgs e) {
+      base.OnMouseUp(e);
+      if (dragging) { dragging = false; return; }
+      if (e.Button != MouseButtons.Left) return;
+      keyboard = false;
+      int row = RowAt(e.Location);
+      if (row >= 0) { focus = row; Toggle(row); }
+      else if (closeBox.Contains(e.Location) || cancelBox.Contains(e.Location)) Finish("cancel");
+      else if (meetingBox.Contains(e.Location)) Finish("new");
+      else if (callBox.Contains(e.Location)) Call();
+    }
+    protected override void OnMouseWheel(MouseEventArgs e) {
+      base.OnMouseWheel(e);
+      int max = Math.Max(0, names.Length * rowH - visible * rowH);
+      scroll = Math.Max(0, Math.Min(max, scroll - Math.Sign(e.Delta) * rowH));
+      hoverRow = RowAt(e.Location); Invalidate();
+    }
+    protected override bool ProcessCmdKey(ref Message msg, Keys key) {
+      keyboard = true;
+      int[] order = new int[names.Length + 3];
+      for (int i = 0; i < names.Length; i++) order[i] = i;
+      order[names.Length] = -4; order[names.Length + 1] = -3; order[names.Length + 2] = -2;  // Cancel, New meeting, Call
+      int at = Array.IndexOf(order, focus); if (at < 0) at = 0;
+      switch (key) {
+        case Keys.Escape: Finish("cancel"); return true;
+        case Keys.Enter:
+          if (focus == -4) Finish("cancel"); else if (focus == -3) Finish("new"); else if (Count() > 0) Call(); else if (focus >= 0) Toggle(focus);
+          return true;
+        case Keys.Space: if (focus >= 0) Toggle(focus); else if (focus == -4) Finish("cancel"); else if (focus == -3) Finish("new"); else Call(); return true;
+        case Keys.Down: if (focus >= 0 && focus < names.Length - 1) { focus++; ScrollTo(focus); } Invalidate(); return true;
+        case Keys.Up: if (focus > 0) { focus--; ScrollTo(focus); } Invalidate(); return true;
+        case Keys.Tab: case Keys.Tab | Keys.Shift: {
+          // Tab: from the list to Cancel, New meeting, Call, and back to the list.
+          bool back = (key & Keys.Shift) != 0;
+          int firstButton = names.Length;
+          if (focus >= 0) at = back ? order.Length - 1 : firstButton;
+          else { at += back ? -1 : 1; if (at < firstButton) at = back && names.Length > 0 ? 0 : order.Length - 1; if (at >= order.Length) at = names.Length > 0 ? 0 : firstButton; }
+          focus = order[at]; if (focus >= 0) ScrollTo(focus);
+          Invalidate(); return true;
+        }
+      }
+      return base.ProcessCmdKey(ref msg, key);
     }
   }
 
