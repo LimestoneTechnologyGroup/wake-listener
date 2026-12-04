@@ -943,14 +943,18 @@ namespace WakeUi {
   class PickerForm : Form {
     readonly string[] names, ids, subs;
     readonly bool[] rooms, picked;
+    // Each row's kind from its id: 'h' a group heading ("Meeting rooms", "People"), 's' a meeting room (its space's
+    // call: one at a time, never rung), 'd' someone's PC, 'p' a person. And each row's top and height in the list.
+    readonly char[] kinds;
+    int[] rowTop, rowHt; int total;
     readonly Ltg t;
     readonly float scale;
     public string Answer = "cancel";
     public string Overflow = "";
-    const string Title = "Video call", Prompt = "Who or which room should Smokey ring?";
+    const string Title = "Video call", Prompt = "Who should Smokey ring, or which room to meet in?";
     string hint;
     // Layout, in pixels at this scale.
-    int w, head, promptH, listTop, rowH, visible, listH, hintTop, hintH, buttonsTop, h, scroll;
+    int w, head, promptH, listTop, rowH, headRowH, listH, hintTop, hintH, buttonsTop, h, scroll;
     Rectangle closeBox, callBox, meetingBox, cancelBox;
     int hoverRow = -1; Rectangle hoverBox = Rectangle.Empty;
     // Keyboard focus: a row index, or -2 Call, -3 New meeting, -4 Cancel. Its ring shows once the keyboard is used.
@@ -962,19 +966,30 @@ namespace WakeUi {
     public PickerForm(string[] names, string[] ids, Ltg theme, float forcedScale) {
       t = theme;
       int n = Math.Min(names.Length, ids.Length);
-      this.names = new string[n]; this.ids = new string[n]; subs = new string[n]; rooms = new bool[n]; picked = new bool[n];
+      this.names = new string[n]; this.ids = new string[n]; subs = new string[n]; rooms = new bool[n]; picked = new bool[n]; kinds = new char[n];
+      bool anyRoom = false;
       for (int i = 0; i < n; i++) {
         string name = names[i] ?? "";
         this.ids[i] = ids[i] ?? "";
-        rooms[i] = this.ids[i].StartsWith("d:") || name.StartsWith("Room: ");
-        if (name.StartsWith("Room: ")) name = name.Substring(6);
-        // "GROZA (Zack's)": the room's name, and whose it is under it.
-        string sub = rooms[i] ? "Room" : "";
-        int open = name.LastIndexOf(" (");
-        if (rooms[i] && open > 0 && name.EndsWith(")")) { sub = "Room · " + name.Substring(open + 2, name.Length - open - 3); name = name.Substring(0, open); }
-        this.names[i] = name; subs[i] = sub;
+        kinds[i] = this.ids[i].StartsWith("h:") ? 'h' : this.ids[i].StartsWith("s:") ? 's' : this.ids[i].StartsWith("d:") || name.StartsWith("Room: ") ? 'd' : 'p';
+        rooms[i] = kinds[i] == 's' || kinds[i] == 'd';
+        if (kinds[i] == 's') anyRoom = true;
+        string sub = kinds[i] == 's' ? "Meeting room" : kinds[i] == 'd' ? "PC" : "";
+        int tab = name.IndexOf('\t');
+        if (tab >= 0) { sub = name.Substring(tab + 1); name = name.Substring(0, tab); }
+        else if (name.StartsWith("Room: ")) {
+          // An older Project Check-in: "Room: GROZA (Zack's)", the PC's name and whose it is under it.
+          name = name.Substring(6);
+          int open = name.LastIndexOf(" (");
+          if (open > 0 && name.EndsWith(")")) { sub = name.Substring(open + 2, name.Length - open - 3) + " PC"; name = name.Substring(0, open); }
+        }
+        this.names[i] = name; subs[i] = kinds[i] == 'h' ? "" : sub;
       }
-      hint = n == 0 ? "No teammates or rooms to ring: start a new meeting instead." : "New meeting rings nobody; ring people from inside it.";
+      focus = Array.FindIndex(kinds, k => k != 'h'); if (focus < 0) focus = -3;
+      int people = 0; foreach (var k in kinds) if (k != 'h') people++;
+      hint = people == 0 ? "No teammates or rooms to ring: start a new meeting instead."
+        : anyRoom ? "Pick a room to meet in its call: its screen joins by itself, and anyone you tick is rung into it. New meeting rings nobody."
+        : "New meeting rings nobody; ring people from inside it.";
       FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; TopMost = true; ShowInTaskbar = true;
       Text = Title; KeyPreview = true; DoubleBuffered = true; AccessibleName = Title + ": " + Prompt;
       if (forcedScale > 0) scale = forcedScale; else using (var g = CreateGraphics()) scale = g.DpiX / 96f;
@@ -993,9 +1008,16 @@ namespace WakeUi {
 
     int S(float v) { return (int)Math.Round(v * scale); }
     float F(float v) { return v * scale; }
-    public void Toggle(int i) { if (i >= 0 && i < picked.Length) { picked[i] = !picked[i]; Invalidate(); } }
+    public void Toggle(int i) {
+      if (i < 0 || i >= picked.Length || kinds[i] == 'h') return;
+      picked[i] = !picked[i];
+      // One meeting room at a time: you meet in one room's call.
+      if (picked[i] && kinds[i] == 's') for (int j = 0; j < picked.Length; j++) if (j != i && kinds[j] == 's') picked[j] = false;
+      Invalidate();
+    }
     int Count() { int c = 0; foreach (var p in picked) if (p) c++; return c; }
-    string CallWords() { int c = Count(); return c > 1 ? "Call " + c : "Call"; }
+    bool RoomPicked() { for (int i = 0; i < picked.Length; i++) if (picked[i] && kinds[i] == 's') return true; return false; }
+    string CallWords() { if (RoomPicked()) return "Join room"; int c = Count(); return c > 1 ? "Call " + c : "Call"; }
 
     void Measure() {
       using (var tmp = new Bitmap(1, 1)) using (var g = Graphics.FromImage(tmp))
@@ -1007,16 +1029,19 @@ namespace WakeUi {
         // Wide enough for the longest name (up to a limit) and the three buttons side by side.
         float widest = 0;
         for (int i = 0; i < names.Length; i++) widest = Math.Max(widest, Math.Max(g.MeasureString(names[i], bodyStrong).Width, g.MeasureString(subs[i], meta).Width));
-        float buttons = g.MeasureString("Cancel", label).Width + g.MeasureString("New meeting", label).Width + g.MeasureString("Call 99", label).Width + 3 * S(32) + 2 * S(8);
+        float callW = Math.Max(g.MeasureString("Call 99", label).Width, g.MeasureString("Join room", label).Width);
+        float buttons = g.MeasureString("Cancel", label).Width + g.MeasureString("New meeting", label).Width + callW + 3 * S(32) + 2 * S(8);
         int need = (int)Math.Ceiling(Math.Max(widest + S(36) + S(16) + S(14) + S(20) + S(16), buttons)) + 2 * pad;
         w = Math.Max(S(380), Math.Min(S(560), need));
         head = S(56);
         int textW = w - 2 * pad;
         promptH = (int)Math.Ceiling(g.MeasureString(Prompt, label, textW).Height);
         listTop = head + S(16) + promptH + S(10);
-        rowH = S(48);
-        visible = Math.Max(1, Math.Min(7, names.Length));
-        listH = names.Length == 0 ? S(8) : visible * rowH + S(4);
+        rowH = S(48); headRowH = S(30);
+        rowTop = new int[names.Length]; rowHt = new int[names.Length]; total = 0;
+        for (int i = 0; i < names.Length; i++) { rowTop[i] = total; rowHt[i] = kinds[i] == 'h' ? headRowH : rowH; total += rowHt[i]; }
+        // At most about seven rows show; the list scrolls past that.
+        listH = names.Length == 0 ? S(8) : Math.Min(total, 7 * rowH) + S(4);
         hintTop = listTop + listH + S(12);
         hintH = (int)Math.Ceiling(g.MeasureString(hint, meta, textW).Height);
         buttonsTop = hintTop + hintH + S(16);
@@ -1025,23 +1050,26 @@ namespace WakeUi {
         for (int i = 0; i < names.Length; i++) if (g.MeasureString(names[i], bodyStrong).Width > w - 2 * pad - S(36) - S(16) - S(14) - S(20) - S(16) + S(2)) Overflow += names[i] + " is cut short. ";
         if (buttons > w - 2 * pad + S(1)) Overflow += "The buttons don't fit. ";
         closeBox = new Rectangle(w - S(12) - S(32), (head - S(32)) / 2, S(32), S(32));
-        var call = g.MeasureString("Call 99", label); var meet = g.MeasureString("New meeting", label); var cancel = g.MeasureString("Cancel", label);
+        var call = new SizeF(callW, 0); var meet = g.MeasureString("New meeting", label); var cancel = g.MeasureString("Cancel", label);
         callBox = new Rectangle(w - pad - (int)call.Width - S(32), buttonsTop, (int)call.Width + S(32), S(36));
         meetingBox = new Rectangle(callBox.X - S(8) - (int)meet.Width - S(32), buttonsTop, (int)meet.Width + S(32), S(36));
         cancelBox = new Rectangle(pad - S(10), buttonsTop, (int)cancel.Width + S(20), S(36));
       }
     }
 
-    Rectangle RowBox(int i) { return new Rectangle(S(12), listTop + S(2) + i * rowH - scroll, w - S(24), rowH - S(2)); }
+    Rectangle RowBox(int i) { return new Rectangle(S(12), listTop + S(2) + rowTop[i] - scroll, w - S(24), rowHt[i] - S(2)); }
+    int View() { return listH - S(4); }
     int RowAt(Point p) {
       if (p.Y < listTop || p.Y >= listTop + listH) return -1;
-      for (int i = 0; i < names.Length; i++) if (RowBox(i).Contains(p)) return i;
+      for (int i = 0; i < names.Length; i++) if (kinds[i] != 'h' && RowBox(i).Contains(p)) return i;
       return -1;
     }
     void ScrollTo(int i) {
-      int max = Math.Max(0, names.Length * rowH - visible * rowH);
-      if (i * rowH < scroll) scroll = i * rowH;
-      if ((i + 1) * rowH > scroll + visible * rowH) scroll = (i + 1) * rowH - visible * rowH;
+      int max = Math.Max(0, total - View());
+      // A row just under a heading brings the heading into view too.
+      int top = i > 0 && kinds[i - 1] == 'h' ? rowTop[i - 1] : rowTop[i];
+      if (top < scroll) scroll = top;
+      if (rowTop[i] + rowHt[i] > scroll + View()) scroll = rowTop[i] + rowHt[i] - View();
       scroll = Math.Max(0, Math.Min(max, scroll));
     }
 
@@ -1092,6 +1120,14 @@ namespace WakeUi {
         for (int i = 0; i < names.Length; i++) {
           var box = RowBox(i);
           if (box.Bottom < listTop || box.Top > listTop + listH) continue;
+          if (kinds[i] == 'h') {
+            // A group heading: the words in the label style, a hairline after them.
+            var hs = g.MeasureString(names[i], metaStrong);
+            float hy = box.Bottom - hs.Height - F(2);
+            g.DrawString(names[i], metaStrong, dimB, box.X + S(6), hy);
+            using (var rule = new Pen(t.Divider, Math.Max(1f, scale))) g.DrawLine(rule, box.X + S(6) + hs.Width + S(6), hy + hs.Height / 2f, box.Right - S(6), hy + hs.Height / 2f);
+            continue;
+          }
           bool on = picked[i], over = hoverRow == i;
           if (on || over)
             using (var p = Round(box, F(Ltg.RadiusControl)))
@@ -1110,8 +1146,9 @@ namespace WakeUi {
           // A person: their initials in a circle. A room: a screen on a stand.
           float ax = cb.Right + S(14) + F(16), ar = F(16);
           if (rooms[i]) {
-            using (var p = Round(new RectangleF(ax - ar, cy - ar, 2 * ar, 2 * ar), F(Ltg.RadiusControl))) using (var fb = new SolidBrush(t.InfoSurface)) g.FillPath(fb, p);
-            using (var pen = new Pen(t.Info, Math.Max(1.5f, 1.6f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+            bool meetingRoom = kinds[i] == 's';
+            using (var p = Round(new RectangleF(ax - ar, cy - ar, 2 * ar, 2 * ar), F(Ltg.RadiusControl))) using (var fb = new SolidBrush(meetingRoom ? t.InfoSurface : t.NeutralSurface)) g.FillPath(fb, p);
+            using (var pen = new Pen(meetingRoom ? t.Info : t.TextSecondary, Math.Max(1.5f, 1.6f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
               using (var scr = Round(new RectangleF(ax - F(8), cy - F(7), F(16), F(10.5f)), F(2))) g.DrawPath(pen, scr);
               g.DrawLine(pen, ax, cy + F(3.5f), ax, cy + F(6.5f)); g.DrawLine(pen, ax - F(4), cy + F(7), ax + F(4), cy + F(7));
             }
@@ -1132,9 +1169,9 @@ namespace WakeUi {
         }
         g.Restore(state);
         // More rows than fit: a thin bar shows where the list is, and a hairline marks the edges.
-        if (names.Length > visible) {
-          float total = names.Length * rowH, track = listH - S(8);
-          float bh = Math.Max(F(24), track * visible * rowH / total), by = listTop + S(4) + (track - bh) * scroll / Math.Max(1, total - visible * rowH);
+        if (total > View()) {
+          float track = listH - S(8);
+          float bh = Math.Max(F(24), track * View() / (float)total), by = listTop + S(4) + (track - bh) * scroll / Math.Max(1, total - View());
           using (var p = Round(new RectangleF(w - S(8), by, F(4), bh), F(2))) using (var sb = new SolidBrush(t.ControlBorder)) g.FillPath(sb, p);
           using (var rule = new Pen(t.Divider, Math.Max(1f, scale))) { g.DrawLine(rule, pad, listTop, w - pad, listTop); g.DrawLine(rule, pad, listTop + listH, w - pad, listTop + listH); }
         }
@@ -1212,7 +1249,7 @@ namespace WakeUi {
     }
     protected override void OnMouseWheel(MouseEventArgs e) {
       base.OnMouseWheel(e);
-      int max = Math.Max(0, names.Length * rowH - visible * rowH);
+      int max = Math.Max(0, total - View());
       scroll = Math.Max(0, Math.Min(max, scroll - Math.Sign(e.Delta) * rowH));
       hoverRow = RowAt(e.Location); Invalidate();
     }
@@ -1228,14 +1265,15 @@ namespace WakeUi {
           if (focus == -4) Finish("cancel"); else if (focus == -3) Finish("new"); else if (Count() > 0) Call(); else if (focus >= 0) Toggle(focus);
           return true;
         case Keys.Space: if (focus >= 0) Toggle(focus); else if (focus == -4) Finish("cancel"); else if (focus == -3) Finish("new"); else Call(); return true;
-        case Keys.Down: if (focus >= 0 && focus < names.Length - 1) { focus++; ScrollTo(focus); } Invalidate(); return true;
-        case Keys.Up: if (focus > 0) { focus--; ScrollTo(focus); } Invalidate(); return true;
+        case Keys.Down: if (focus >= 0) { int nx = focus + 1; while (nx < names.Length && kinds[nx] == 'h') nx++; if (nx < names.Length) { focus = nx; ScrollTo(focus); } } Invalidate(); return true;
+        case Keys.Up: if (focus > 0) { int pv = focus - 1; while (pv >= 0 && kinds[pv] == 'h') pv--; if (pv >= 0) { focus = pv; ScrollTo(focus); } } Invalidate(); return true;
         case Keys.Tab: case Keys.Tab | Keys.Shift: {
           // Tab: from the list to Cancel, New meeting, Call, and back to the list.
           bool back = (key & Keys.Shift) != 0;
           int firstButton = names.Length;
+          int firstRow = Array.FindIndex(kinds, k => k != 'h');
           if (focus >= 0) at = back ? order.Length - 1 : firstButton;
-          else { at += back ? -1 : 1; if (at < firstButton) at = back && names.Length > 0 ? 0 : order.Length - 1; if (at >= order.Length) at = names.Length > 0 ? 0 : firstButton; }
+          else { at += back ? -1 : 1; if (at < firstButton) at = back && firstRow >= 0 ? firstRow : order.Length - 1; if (at >= order.Length) at = firstRow >= 0 ? firstRow : firstButton; }
           focus = order[at]; if (focus >= 0) ScrollTo(focus);
           Invalidate(); return true;
         }

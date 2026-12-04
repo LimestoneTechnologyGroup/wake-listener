@@ -24,7 +24,7 @@
 
 param([switch]$Test, [switch]$Preview, [switch]$Picker, [string]$Theme = "", [string]$Save = "")
 
-$Version = "6.20.0"
+$Version = "6.21.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -307,17 +307,29 @@ function Get-NewRing($ringing, $handled) {
   foreach ($r in @($ringing)) { if ($r -and $r.id -and -not $handled.ContainsKey([string]$r.id)) { return $r } }
   return $null
 }
-# The Video call picker's answer: "call|id,d:id" rings those teammates and rooms (d: a room or device), "new" is a
+# The Video call picker's answer: "call|id,d:id,s:id" rings those teammates and people's PCs (d:), into a meeting room's
+# call when one is picked (s:, at most one: the room itself is never rung, its screen joins by itself); "new" is a
 # meeting on its own, anything else is cancelled.
 function Get-PickResult([string]$answer) {
-  if ($answer -eq "new") { return @{ kind = "new"; ids = @(); devices = @() } }
+  if ($answer -eq "new") { return @{ kind = "new"; ids = @(); devices = @(); room = "" } }
   if ($answer -like "call|*") {
     $all = @($answer.Substring(5) -split ",")
     $ids = @($all | Where-Object { $_ -match '^[A-Za-z0-9._-]{1,80}$' })
     $devices = @($all | Where-Object { $_ -cmatch '^d:[a-z0-9][a-z0-9-]{5,63}$' } | ForEach-Object { $_.Substring(2) })
-    if ($ids.Count -or $devices.Count) { return @{ kind = "call"; ids = $ids; devices = $devices } }
+    $room = [string](@($all | Where-Object { $_ -cmatch '^s:[A-Za-z0-9_-]{1,80}$' } | ForEach-Object { $_.Substring(2) }) | Select-Object -First 1)
+    if ($ids.Count -or $devices.Count -or $room) { return @{ kind = "call"; ids = $ids; devices = $devices; room = $room } }
   }
-  return @{ kind = "cancel"; ids = @(); devices = @() }
+  return @{ kind = "cancel"; ids = @(); devices = @(); room = "" }
+}
+# The picker's rows, grouped: "Meeting rooms" (s:, with Free or In a meeting · 2 in), "People", then people's own PCs
+# (d:, with whose: "Your PC", "Peyton's PC"), each group under its heading (h:). A row's second line follows a tab.
+function Get-PickRows($list) {
+  $names = New-Object System.Collections.Generic.List[string]; $ids = New-Object System.Collections.Generic.List[string]
+  $rooms = @($list.rooms | Where-Object { $_ -and $_.id }); $team = @($list.teammates | Where-Object { $_ -and $_.id }); $pcs = @($list.devices | Where-Object { $_ -and $_.id })
+  if ($rooms.Count) { $names.Add("Meeting rooms"); $ids.Add("h:rooms"); foreach ($r in $rooms) { $names.Add([string]$r.name + "`t" + $(if ($r.status) { [string]$r.status } else { "Meeting room" })); $ids.Add("s:" + [string]$r.id) } }
+  if ($team.Count) { if ($rooms.Count -or $pcs.Count) { $names.Add("People"); $ids.Add("h:people") }; foreach ($m in $team) { $names.Add([string]$m.name); $ids.Add([string]$m.id) } }
+  if ($pcs.Count) { $names.Add("People's PCs"); $ids.Add("h:pcs"); foreach ($d in $pcs) { $names.Add($(if ($d.pc) { [string]$d.pc + "`t" + [string]$d.owner } else { "Room: " + [string]$d.name })); $ids.Add("d:" + [string]$d.id) } }
+  return @{ names = [string[]]$names.ToArray(); ids = [string[]]$ids.ToArray() }
 }
 # This PC as a device (a room, a desk): its id is made once and kept; its name is set from the menu (the PC's name until then).
 function New-DeviceId([string]$pc) {
@@ -369,6 +381,11 @@ function Test-AutoAnswer([bool]$setting, [bool]$inMeeting) { return $setting -an
 # What the window says once a call from the button has started.
 function Get-StartedWords($r) {
   $who = @($r.ringing | Where-Object { $_ })
+  if ($r.room) {
+    if (-not $who.Count) { return "Going into " + [string]$r.room + ": its screen joins by itself." }
+    $names = if ($who.Count -gt 1) { (($who[0..($who.Count - 2)]) -join ", ") + " and " + $who[-1] } else { [string]$who[0] }
+    return "Going into " + [string]$r.room + " and ringing $names into it."
+  }
   if (-not $who.Count) { return "Started a new meeting: it opens in a moment. Nobody has been rung." }
   $names = if ($who.Count -gt 1) { (($who[0..($who.Count - 2)]) -join ", ") + " and " + $who[-1] } else { [string]$who[0] }
   return "Ringing $names" + ": the meeting opens in a moment."
@@ -431,8 +448,8 @@ function New-SamplePill([string]$theme, [bool]$expanded) {
 }
 
 # The Video call picker's sample people and rooms (rooms are the "d:" ids, as Start-VideoCall sends them).
-$SamplePickNames = [string[]]@("Caleb Stone", "Leah Moore", "Peyton Hall", "WH", "Room: GROZA (Zack's)", "Room: LTG-03 (Zack's)")
-$SamplePickIds = [string[]]@("caleb-stone", "leah-moore", "peyton-hall", "wh", "d:groza", "d:ltg-03")
+$SamplePickNames = [string[]]@("Meeting rooms", "Conference Room`tFree", "World Headquarters`tIn a meeting · 2 in", "People", "Caleb Stone", "Leah Moore", "Peyton Hall", "People's PCs", "GROZA`tYour PC", "LTG-03`tYour PC")
+$SamplePickIds = [string[]]@("h:rooms", "s:conference-room", "s:world-hq", "h:people", "caleb-stone", "leah-moore", "peyton-hall", "h:pcs", "d:groza", "d:ltg-03")
 
 if ($Preview) {
   Add-Type -Namespace WakeListenerPreview -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
@@ -442,7 +459,7 @@ if ($Preview) {
     Add-Type -Path (Join-Path $PSScriptRoot "WakeUi.cs") -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Speech
     if ($Save) {
       $scale = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero).DpiX / 96
-      ([WakeUi.CallPicker]::Sample($SamplePickNames, $SamplePickIds, $scale, $(if ($Theme) { $Theme } else { "light" }), [int[]]@(2, 4))).Save($Save, [System.Drawing.Imaging.ImageFormat]::Png); "Saved $Save"; exit 0
+      ([WakeUi.CallPicker]::Sample($SamplePickNames, $SamplePickIds, $scale, $(if ($Theme) { $Theme } else { "light" }), [int[]]@(1, 6))).Save($Save, [System.Drawing.Imaging.ImageFormat]::Png); "Saved $Save"; exit 0
     }
     $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     "Picker answered: " + [WakeUi.CallPicker]::Pick($SamplePickNames, $SamplePickIds, $area.Left + 200, $area.Top + 120) + " (nobody was rung)"
@@ -526,6 +543,14 @@ if ($Test) {
   $cases += ,@("rooms: a room picked", ((Get-PickResult "call|d:conf-room-1a2b3c").devices -join ","), "conf-room-1a2b3c")
   $cases += ,@("rooms: a room and a teammate", ((Get-PickResult "call|peyton-hall,d:conf-room-1a2b3c").ids -join ","), "peyton-hall")
   $cases += ,@("rooms: a strange device id is never sent", (Get-PickResult "call|d:../x").kind, "cancel")
+  $cases += ,@("meeting room: picked alone is a call into its space", "$((Get-PickResult 'call|s:conference-room').kind) $((Get-PickResult 'call|s:conference-room').room)", "call conference-room")
+  $cases += ,@("meeting room: one room only, people rung into it", "$((Get-PickResult 'call|s:a-room,s:b-room,peyton-hall').room) $((Get-PickResult 'call|s:a-room,s:b-room,peyton-hall').ids -join ',')", "a-room peyton-hall")
+  $cases += ,@("meeting room: a heading is never sent", (Get-PickResult "call|h:rooms").kind, "cancel")
+  $pickRows = Get-PickRows ([pscustomobject]@{ rooms = @([pscustomobject]@{ id = "conf"; name = "Conference Room"; status = "Free" }); teammates = @([pscustomobject]@{ id = "peyton-hall"; name = "Peyton Hall" }); devices = @([pscustomobject]@{ id = "groza-f0e57b"; name = "GROZA (Zack's)"; pc = "GROZA"; owner = "Your PC" }) })
+  $cases += ,@("picker: rooms, people and PCs each under a heading", ($pickRows.ids -join ","), "h:rooms,s:conf,h:people,peyton-hall,h:pcs,d:groza-f0e57b")
+  $cases += ,@("picker: a PC shows whose it is", $pickRows.names[5], "GROZA`tYour PC")
+  $cases += ,@("picker: only people needs no heading", ((Get-PickRows ([pscustomobject]@{ teammates = @([pscustomobject]@{ id = "wh"; name = "WH" }) })).ids -join ","), "wh")
+  $cases += ,@("video: going into a room", (Get-StartedWords ([pscustomobject]@{ room = "Conference Room"; ringing = @("Peyton Hall") })), "Going into Conference Room and ringing Peyton Hall into it.")
   $cases += ,@("rooms: this PC's id", ([string](Test-DeviceId (New-DeviceId "ZACK-DESKTOP")) + "|" + ((New-DeviceId "ZACK-DESKTOP") -replace '-[0-9a-f]{6}$', '')), "True|zack-desktop")
   $cases += ,@("rooms: an odd PC name still makes an id", [string](Test-DeviceId (New-DeviceId "!!")), "True")
   $cases += ,@("rooms: a name set from the menu", (Get-CleanDeviceName "  Conference   Room " "PC1"), "Conference Room")
@@ -683,7 +708,7 @@ if ($Test) {
   # The Video call picker: every word fits at 100%, 125% and 150% display scaling, and it draws in both themes.
   try {
     foreach ($sc in @(1.0, 1.25, 1.5)) {
-      $long = [string[]]($SamplePickNames + "Room: Conference Room (World Headquarters)")
+      $long = [string[]]($SamplePickNames + "Conference Room PC`tWorld Headquarters' PC")
       $over = [WakeUi.CallPicker]::Overflow($long, [string[]]($SamplePickIds + "d:conf"), $sc)
       foreach ($th in @("light", "dark")) { [void][WakeUi.CallPicker]::Sample($SamplePickNames, $SamplePickIds, $sc, $th, [int[]]@(2)) }
       "{0,-8} picker: fits at {1}%{2}" -f $(if ($over) { "WRONG" } else { "ok" }), ($sc * 100), $(if ($over) { ": " + $over } else { "" })
@@ -1259,14 +1284,15 @@ function Start-VideoCall {
   $headers = @{ Authorization = "Bearer $key"; "User-Agent" = "WakeListener" }
   Set-DeviceHeaders $headers
   [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-  try { $list = Invoke-RestMethod -Uri $MeetUrl -Headers $headers -TimeoutSec 10; $team = @($list.teammates); $rooms = @($list.devices | Where-Object { $_ }) }
+  try { $list = Invoke-RestMethod -Uri $MeetUrl -Headers $headers -TimeoutSec 10 }
   catch { Say ("Couldn't get your teammates from Project Check-in (" + (Why $_) + "). Try again in a moment.") DarkYellow; return }
-  # Teammates, then the rooms and other PCs online (yours too: call the conference room from your desk).
-  $names = [string[]]@(@($team | ForEach-Object { [string]$_.name }) + @($rooms | ForEach-Object { "Room: " + [string]$_.name }))
-  $ids = [string[]]@(@($team | ForEach-Object { [string]$_.id }) + @($rooms | ForEach-Object { "d:" + [string]$_.id }))
-  $pick = Get-PickResult ([WakeUi.CallPicker]::Pick($names, $ids, $pill.Left, $pill.Top + $pill.Height + 8))
+  # Meeting rooms (join the room's call), people, then people's own PCs, each group under its heading.
+  $rows = Get-PickRows $list
+  $pick = Get-PickResult ([WakeUi.CallPicker]::Pick($rows.names, $rows.ids, $pill.Left, $pill.Top + $pill.Height + 8))
   if ($pick.kind -eq "cancel") { return }
-  $body = @{ with = @($pick.ids); devices = @($pick.devices) } | ConvertTo-Json -Compress
+  $send = @{ with = @($pick.ids); devices = @($pick.devices) }
+  if ($pick.room) { $send.room = $pick.room }
+  $body = $send | ConvertTo-Json -Compress
   try { $r = Invoke-RestMethod -Uri $MeetUrl -Method Post -Headers $headers -ContentType "application/json" -Body $body -TimeoutSec 15 }
   catch { Say ("The call didn't start (" + (Why $_) + "). Nobody was rung; try again.") DarkYellow; return }
   Say (Get-StartedWords $r) Green
