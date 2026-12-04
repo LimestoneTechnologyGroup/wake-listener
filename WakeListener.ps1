@@ -24,7 +24,7 @@
 
 param([switch]$Test, [switch]$Preview, [switch]$Picker, [string]$Theme = "", [string]$Save = "")
 
-$Version = "6.23.0"
+$Version = "6.23.1"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -193,7 +193,10 @@ function Get-UpdateNotice([string]$state, [string]$to, [string]$current, [string
 }
 # SmokeMonitor's open incidents for the window: Notice (the strip, "" when all is well), Kind, and Lines for the
 # larger view. $data is the app's answer ({ allClear, open[], degraded[] }), or $null with $problem saying why.
-function Get-AlertView($data, [string]$problem, [string]$name, [datetime]$now) {
+# 6.23.1: each alert opens its incident (a warning its check) and the heading the incidents list, when Project
+# Check-in sends where (since 4 Dec 2026). "All clear" only when nothing is open and nothing is a warning: a warning on
+# its own heads the section as "1 warning".
+function Get-AlertView($data, [string]$problem, [string]$name, [datetime]$now, [string]$site = "") {
   $lines = @()
   if (-not $data) {
     $lines += "#$name"; $lines += $(if ($problem) { "Couldn't check: $problem" } else { "Checking..." })
@@ -202,14 +205,19 @@ function Get-AlertView($data, [string]$problem, [string]$name, [datetime]$now) {
   $open = @($data.open | Where-Object { $_ })
   $since = { param($i) try { ([datetime]$i.openedAt).ToLocalTime().ToString($(if (([datetime]$i.openedAt).ToLocalTime().Date -eq $now.Date) { "h:mm tt" } else { "ddd h:mm tt" })) } catch { "" } }
   $sev = { param($i) if ($i.severityLabel) { $i.severityLabel } else { "$($i.severity)" } }
+  $go = { param($path) $u = Get-RowLink $site ([string]$path); if ($u) { "`t`t" + $u } else { "" } }
+  $head = & $go $data.path
+  $warn = @($data.degraded | Where-Object { $_ })
   if (-not $open.Count) {
-    $lines += "#$name"; $lines += "All clear"
-    foreach ($d in @($data.degraded | Where-Object { $_ } | Select-Object -First 3)) { $lines += "Warning: $($d.checkName): $($d.detail)" }
+    if (-not $warn.Count) { $lines += "#$name" + $head; $lines += "All clear"; return @{ Notice = ""; Kind = ""; Lines = $lines } }
+    $lines += "#$name ($($warn.Count) warning$(if ($warn.Count -ne 1) { 's' }))" + $head
+    foreach ($d in @($warn | Select-Object -First 3)) { $lines += "Warning: $($d.checkName): $($d.detail)" + (& $go $d.path) }
+    if ($warn.Count -gt 3) { $lines += "and $($warn.Count - 3) more" + $head }
     return @{ Notice = ""; Kind = ""; Lines = $lines }
   }
-  $lines += "#$name ($($open.Count) open)"
-  foreach ($i in @($open | Select-Object -First 6)) { $lines += ("$(& $sev $i): $($i.checkName) since $(& $since $i)" + $(if ($i.detail) { " ($($i.detail))" } else { "" })) }
-  if ($open.Count -gt 6) { $lines += "and $($open.Count - 6) more" }
+  $lines += "#$name ($($open.Count) open)" + $head
+  foreach ($i in @($open | Select-Object -First 6)) { $lines += ("$(& $sev $i): $($i.checkName) since $(& $since $i)" + $(if ($i.detail) { " ($($i.detail))" } else { "" }) + (& $go $i.path)) }
+  if ($open.Count -gt 6) { $lines += "and $($open.Count - 6) more" + $head }
   $first = $open[0]
   $notice = if ($open.Count -eq 1) { "${name}: $($first.checkName) is down ($(& $sev $first)) since $(& $since $first)" } else { "${name}: $($open.Count) open, worst $($first.checkName) ($(& $sev $first))" }
   return @{ Notice = $notice; Kind = "alert"; Lines = $lines }
@@ -538,6 +546,11 @@ if ($Test) {
   $v = Get-AlertView $one "" "SmokeMonitor" $t;    $cases += ,@("alerts: one", ($v.Notice + "|" + $v.Kind + "|" + $v.Lines.Count), ("SmokeMonitor: Kitchen site is down (Critical) since " + ([datetime]"2026-11-27T14:05:00").ToLocalTime().ToString("h:mm tt") + "|alert|2"))
   $v = Get-AlertView $many "" "SmokeMonitor" $t;   $cases += ,@("alerts: many", ($v.Notice + "|" + $v.Lines.Count + "|" + $v.Lines[-1]), "SmokeMonitor: 8 open, worst App 1 (Major)|8|and 2 more")
   $v = Get-AlertView $clear "" "SmokeMonitor" $t;  $cases += ,@("alerts: resolved (gone from the open list)", $v.Notice, "")
+  $ms = "https://project-checkin.dev.limestonetg.com"
+  $warnOnly = [pscustomobject]@{ checked = 3; allClear = $false; open = @(); degraded = @([pscustomobject]@{ checkName = "Deploy failures"; severityLabel = "Warning"; detail = "4 in the last hour"; path = "/smokemonitor/checks/deploys" }); path = "/smokemonitor/incidents" }
+  $v = Get-AlertView $warnOnly "" "SmokeMonitor" $t $ms; $cases += ,@("alerts: a warning is never All clear", ($v.Lines -join "|"), "#SmokeMonitor (1 warning)`t`t$ms/smokemonitor/incidents|Warning: Deploy failures: 4 in the last hour`t`t$ms/smokemonitor/checks/deploys")
+  $linked = [pscustomobject]@{ checked = 3; allClear = $false; open = @([pscustomobject]@{ checkName = "App 1"; severity = "major"; severityLabel = "Major"; openedAt = "2026-11-27T14:05:00Z"; detail = ""; path = "/smokemonitor/incidents/i1" }); degraded = @(); path = "/smokemonitor/incidents" }
+  $v = Get-AlertView $linked "" "SmokeMonitor" $t $ms; $cases += ,@("alerts: an alert opens its incident", ($v.Lines[1] -split "`t")[-1], "$ms/smokemonitor/incidents/i1")
   $v = Get-AlertView $null "Project Check-in didn't answer" "SmokeMonitor" $t; $cases += ,@("alerts: app unreachable", ($v.Notice + "|" + ($v.Lines -join "/")), "|#SmokeMonitor/Couldn't check: Project Check-in didn't answer")
   $cases += ,@("stop: nothing asked", (Get-StopStep "" 1 $true $true), "none")
   $cases += ,@("stop: window gone, done", (Get-StopStep "asked" 1.5 $false $true), "done")
@@ -1409,6 +1422,7 @@ function Stop-Meeting {
 # listener opens Project Check-in (its own app window with edge-app or chrome-app, else the browser); a meeting's
 # Outlook link opens in the browser.
 function Open-Item([string]$u) {
+  if ($env:WAKE_LISTENER_FAKE_MIC) { Write-Host "(test run: would open $u)"; Write-Check ("opened (test run): " + $u); return }
   $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
   $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
   if ($u.StartsWith($Site + "/") -and $Browser -eq "edge-app" -and $edge) { Start-Process $edge "--app=$u" }
@@ -1515,7 +1529,7 @@ function Update-Pill {
   if ($script:updateState -eq "updated" -and (Get-Date) -gt $script:updatedUntil) { $script:updateState = $null }
   $to = if ($script:update) { [string]$script:update.Version } else { "" }
   $note = Get-UpdateNotice $script:updateState $to $Version $script:updateWhy ([bool]$script:assistantOpen)
-  $alerts = if ((Get-Setting "monitor-alerts") -eq "yes") { Get-AlertView $script:monitor $script:monitorProblem $MonitorName (Get-Date) } else { $null }
+  $alerts = if ((Get-Setting "monitor-alerts") -eq "yes") { Get-AlertView $script:monitor $script:monitorProblem $MonitorName (Get-Date) $Site } else { $null }
   $liveView = Get-LiveView $script:live ([bool]$script:ring -or [bool]($script:assistantOpen -and $script:inMeeting))
   $script:liveUrl = ""
   if (-not $note[0] -and $liveView.Notice) { $note = @($liveView.Notice, $liveView.Kind); $script:liveUrl = $liveView.Url }
@@ -1535,10 +1549,74 @@ function Update-Pill {
   if ($pill.Visible) { $pill.SetNotice($note[0], $note[1]); $pill.Display($word, $script:pillColors[$state], (Get-GlanceLine), $action, $lvl, $details, $script:pillShapes[$state]) }
 }
 # What was done with it.
+# A self-check of the running tray app (6.22.2): WAKE_LISTENER_SELFCHECK=<file> (with WAKE_LISTENER_FAKE_MIC) runs the
+# real listener for about 40 seconds, opens its menus and panel the way a person would, writes what Windows would show
+# (the menus' own items, read back from Windows) to <file>, and quits. Nothing is rung, opened or sent.
+Add-Type -Namespace WakeListenerCheck -Name Menus -MemberDefinition @'
+[DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr menu);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetMenuString(IntPtr menu, uint item, System.Text.StringBuilder text, int max, uint flags);
+[DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
+[DllImport("user32.dll")] public static extern IntPtr GetSubMenu(IntPtr menu, int pos);
+public static string Read(IntPtr menu) {
+  var parts = new System.Collections.Generic.List<string>();
+  int n = GetMenuItemCount(menu);
+  for (uint i = 0; i < n; i++) {
+    var sb = new System.Text.StringBuilder(256); GetMenuString(menu, i, sb, 256, 0x400);
+    uint st = GetMenuState(menu, i, 0x400);
+    parts.Add(((st & 0x8) != 0 ? "[x] " : "") + sb.ToString() + ((st & 0x3) != 0 ? " (greyed)" : ""));
+  }
+  return string.Join(" | ", parts.ToArray());
+}
+'@
+$script:checkFile = $env:WAKE_LISTENER_SELFCHECK; $script:checkStart = Get-Date; $script:checkDone = @{}
+function Write-Check([string]$line) { if ($script:checkFile) { Add-Content -Path $script:checkFile -Value ((Get-Date -Format "HH:mm:ss") + "  " + $line) -Encoding UTF8 } }
+# Opens a submenu the way Windows does when the pointer reaches it (its Popup), so whatever the menu does then runs.
+function Invoke-MenuPopup($item) { $m = $item.GetType().GetMethod("OnPopup", [Reflection.BindingFlags]"NonPublic,Instance"); [void]$m.Invoke($item, @([EventArgs]::Empty)) }
+# What Windows shows for a submenu: the one its parent menu points at (taken before it's opened, as Windows does).
+function Read-Shown($item) { $h = [WakeListenerCheck.Menus]::GetSubMenu($script:tray.ContextMenu.Handle, $item.Index); return [WakeListenerCheck.Menus]::Read($h) }
+function Read-Opened($item) { $h = [WakeListenerCheck.Menus]::GetSubMenu($script:tray.ContextMenu.Handle, $item.Index); Invoke-MenuPopup $item; return [WakeListenerCheck.Menus]::Read($h) }
+function Step-SelfCheck {
+  if (-not $script:checkFile -or -not $env:WAKE_LISTENER_FAKE_MIC) { return }
+  $t = ((Get-Date) - $script:checkStart).TotalSeconds
+  $at = { param($sec, $name) if ($t -ge $sec -and -not $script:checkDone[$name]) { $script:checkDone[$name] = $true; return $true }; return $false }
+  if (& $at 1 "rooms-1") { Write-Check ("rooms, opened at start: " + (Read-Opened $spaceItem)) }
+  if (& $at 10 "rooms-2") { Write-Check ("rooms, opened after 10 s: " + (Read-Opened $spaceItem)) }
+  if (& $at 11 "retry") {
+    $retry = @($spaceItem.MenuItems | Where-Object { $_.Text -eq "Try again" }) | Select-Object -First 1
+    if ($retry) { $retry.PerformClick(); Write-Check "rooms: clicked Try again" } else { Write-Check "rooms: no Try again (the list is there)"; Restart-Spaces }
+  }
+  if (& $at 18 "rooms-3") { Write-Check ("rooms, opened after Try again: " + (Read-Opened $spaceItem)) }
+  if (& $at 19 "appearance") {
+    foreach ($a in @("light", "dark", "system")) { Set-Appearance $a; Write-Check ("appearance " + $a + ": Ltg.Current is " + $(if ([WakeUi.Ltg]::Current() -eq [WakeUi.Ltg]::Light) { "Light" } else { "Dark" }) + "; menu " + (Read-Shown $appearanceItem)) }
+  }
+  if (& $at 20 "glance") { Write-Check ("panel: " + ((Get-GlanceDetails) -replace "`t", " -> " -replace "`n", " || ")) }
+  if (& $at 21 "picker") {
+    try { $h = @{ Authorization = "Bearer $(Get-Key)"; "User-Agent" = "WakeListener" }; Set-DeviceHeaders $h; $rows = Get-PickRows (Invoke-RestMethod -Uri $MeetUrl -Headers $h -TimeoutSec 15); Write-Check ("picker rows: " + (($rows.names | ForEach-Object { $_ -replace "`t", " / " }) -join " | ")) }
+    catch { Write-Check ("picker: couldn't read (" + $_.Exception.Message + ")") }
+  }
+  if (& $at 21 "alerts") {
+    $v = Get-AlertView $script:monitor $script:monitorProblem $MonitorName (Get-Date) $Site
+    Write-Check ("smokemonitor: " + (($v.Lines | ForEach-Object { $_ -replace "`t", " -> " }) -join " || "))
+    $f = $pill.GetType().GetField("rowLinks", [Reflection.BindingFlags]"NonPublic,Instance"); $rl = $f.GetValue($pill)
+    Write-Check ("panel: " + $rl.Count + " clickable rows drawn (expanded " + $pill.Expanded + ")")
+    if ($rl.Count) { try {
+      $r0 = $rl[0].Key; $pt = New-Object System.Drawing.Point(($r0.X + 20), ($r0.Y + [int]($r0.Height / 2)))
+      $pill.GetType().GetMethod("OnMouseMove", [Reflection.BindingFlags]"NonPublic,Instance").Invoke($pill, [object[]]@(([System.Windows.Forms.MouseEventArgs]::new([System.Windows.Forms.MouseButtons]::None, 0, $pt.X, $pt.Y, 0)).psobject.BaseObject))
+      Write-Check ("panel: pointer over the first row: cursor " + $(if ($pill.Cursor -eq [System.Windows.Forms.Cursors]::Hand) { "Hand" } else { [string]$pill.Cursor }) + ", lit " + ($pill.GetType().GetField("hover", [Reflection.BindingFlags]"NonPublic,Instance").GetValue($pill) -eq $r0))
+    } catch { Write-Check ("panel: hover check failed: " + $_.Exception.InnerException.Message + " " + $_.Exception.Message) } }
+  }
+  if (& $at 22 "click") {
+    $first = @(@((Get-GlanceDetails) -split "`n") + @((Get-AlertView $script:monitor $script:monitorProblem $MonitorName (Get-Date) $Site).Lines) | Where-Object { $_ -match "`t[^`t]*`t(https://\S+)$" } | ForEach-Object { $Matches[1] })
+    if ($first.Count) { foreach ($u in $first) { $pill.Clicks.Enqueue("item|" + $u) }; Write-Check ("panel: clicked " + $first.Count + " rows: " + ($first -join " , ")) } else { Write-Check "panel: no clickable rows" }
+  }
+  if (& $at 40 "quit") { Write-Check "done"; $script:quit = $true }
+}
 function Step-Pill {
+  Step-SelfCheck
   Step-Glance
   Step-Monitor
   Step-Spaces
+  if (Get-Command Sync-SpaceMenu -ErrorAction SilentlyContinue) { Sync-SpaceMenu }
   Step-Calls
   $click = $null
   while ($pill.Clicks.TryDequeue([ref]$click)) {
@@ -1931,9 +2009,21 @@ function Update-SpaceMenu {
     $spaceItem.MenuItems.Add($item) | Out-Null
   }
 }
-# The menu shows the last list straight away and asks for a fresh one (it's there the next time it opens).
-Update-SpaceMenu
-$spaceItem.add_Popup({ Step-Spaces (((Get-Date) - $script:spaceAt).TotalSeconds -ge 30); Update-SpaceMenu })
+# 6.23.1: the submenu is rebuilt only while it's closed, from the timer, whenever what it would show changes. Before,
+# it was rebuilt in its own Popup: that replaces the submenu Windows is about to show with a new one, and Windows
+# shows the old one anyway, so the menu kept what it was built with at start ("Reading the meeting rooms…", and
+# before 6.22 "Couldn't read the spaces just now") however the read went.
+$script:spaceMenuSig = $null
+function Get-SpaceMenuSig { return ((@($script:spaceList | ForEach-Object { [string]$_.id + "=" + [string]$_.name }) -join ",") + "|" + $script:spaceProblem + "|" + [bool]$script:spaceTask + "|" + (Get-MeetingSpace) + "|" + [bool](Get-Key)) }
+function Sync-SpaceMenu {
+  $sig = Get-SpaceMenuSig
+  if ($sig -eq $script:spaceMenuSig) { return }
+  $script:spaceMenuSig = $sig
+  Update-SpaceMenu
+}
+Sync-SpaceMenu
+# Opening it only asks for a fresh read when the last is old; the list it brings shows the next time.
+$spaceItem.add_Popup({ if (((Get-Date) - $script:spaceAt).TotalSeconds -ge 30) { Step-Spaces $true } })
 $script:tray.ContextMenu.MenuItems.Add($script:tray.ContextMenu.MenuItems.Count - 2, $spaceItem) | Out-Null
 # Appearance (6.22): System (follows Windows' light or dark apps, and switches when Windows does), Light or Dark, for the
 # floating Smokey, its panel, the Video call picker and the call windows. Saved as a setting.

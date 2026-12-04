@@ -400,7 +400,9 @@ namespace WakeUi {
       foreach (var raw in lines) {
         var r = new Row();
         if (raw.StartsWith("#")) {
-          var h = raw.Substring(1).Trim();
+          var hp = raw.Substring(1).Split('\t');
+          var h = hp[0].Trim();
+          if (hp.Length > 2 && hp[2].Trim().StartsWith("https://", StringComparison.OrdinalIgnoreCase)) r.Open = hp[2].Trim();
           section = h.StartsWith("SmokeMonitor", StringComparison.OrdinalIgnoreCase) ? "monitor"
             : h.StartsWith("Meetings on now", StringComparison.OrdinalIgnoreCase) ? "live"
             : h.IndexOf("meetings", StringComparison.OrdinalIgnoreCase) >= 0 ? "meetings"
@@ -659,6 +661,11 @@ namespace WakeUi {
                 float cy = y + r.H - S(13);
                 if (r.Kind == "head") {
                   if (!first) using (var rule = new Pen(t.Divider, Math.Max(1, scale))) g.DrawLine(rule, lx, y + S(5), rx, y + S(5));
+                  if (r.Open.Length > 0) {
+                    var hb = new Rectangle(lx - S(6), (int)y + S(8), rx - lx + S(12), r.H - S(9));
+                    if (hover == hb) using (var p = Round(hb, F(Ltg.RadiusControl - 2))) using (var fb = new SolidBrush(t.Hover)) g.FillPath(fb, p);
+                    rowLinks.Add(new KeyValuePair<Rectangle, string>(hb, r.Open));
+                  }
                   g.DrawString(r.Text, hf, headB, new RectangleF(lx, cy - hf.GetHeight(g) / 2f, rx - lx, S(22)), one);
                   first = false;
                 } else {
@@ -869,7 +876,7 @@ namespace WakeUi {
       if (closeBox.Contains(p)) return "Hide the floating button (bring it back from the tray icon)";
       if (videoBox.Contains(p)) return "Start a video call: pick teammates, or a new meeting";
       if (arrowBox.Contains(p)) return Expanded ? "Smaller view" : "Larger view";
-      if (Expanded && LinkAt(p) == null && RowLinkAt(p) != null) return RowLinkAt(p).IndexOf("outlook.", StringComparison.OrdinalIgnoreCase) >= 0 ? "Open this meeting in Outlook" : "Open in Project Check-in";
+      if (Expanded && LinkAt(p) == null && RowLinkAt(p) != null) return RowLinkAt(p).IndexOf("outlook.", StringComparison.OrdinalIgnoreCase) >= 0 ? "Open this meeting in Outlook" : RowLinkAt(p).IndexOf("/smokemonitor/", StringComparison.OrdinalIgnoreCase) >= 0 ? "Open in SmokeMonitor" : "Open in Project Check-in";
       if (actionBox.Contains(p)) return action == "Stop" ? "End the conversation" : action == "Hang up" ? "Hang up: leave the meeting (its window closes)" : "Talk to Smokey";
       return "";
     }
