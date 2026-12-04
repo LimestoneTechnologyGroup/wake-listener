@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -9,12 +10,119 @@ using System.Windows.Forms;
 
 namespace WakeUi {
   /// <summary>
-  /// The floating Smokey button: a rounded pill drawn into a per-pixel-alpha
-  /// (layered) window, so its edges are smooth and it never flickers. It only
-  /// redraws when what it shows changes. What you do with it comes out as
+  /// The Limestone design system's tokens (limestone-design-system, tokens/tokens.css), ported in one place.
+  /// Each colour names the CSS custom property it comes from. Light is the Signature theme (navy navigation,
+  /// white working surface); dark is Dusk Neutral, the system's default dark. Both keep the navy-style
+  /// navigation gradient for the button's header, the way the sidebar is drawn.
+  /// </summary>
+  public sealed class Ltg {
+    static Color C(int rgb) { return Color.FromArgb(255, (rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255); }
+
+    // ---- Brand: the same in every theme ----
+    public static readonly Color Signal = C(0xff8200);        // --ltg-brand-signal: the one orange, used once (Start)
+    public static readonly Color SignalHover = C(0xd96e00);   // --ltg-orange-hover
+    public static readonly Color OnSignal = C(0x0a1b2c);      // --ltg-on-signal (navy-950)
+    public static readonly Color DangerFill = C(0xaa293d);    // --ltg-danger-fill (Stop, Hang up, Decline)
+    public static readonly Color DangerFillHover = C(0x8f2133); // --ltg-danger-fill-hover
+    public static readonly Color OnDangerFill = C(0xffffff);  // --ltg-on-danger-fill
+    public static readonly Color NavGlow = Color.FromArgb(41, 143, 185, 216);  // --ltg-nav-glow: rgb(143 185 216 / 0.16)
+    public static readonly Color NavEdge = Color.FromArgb(15, 255, 255, 255);  // --ltg-nav-edge: rgb(255 255 255 / 0.06)
+
+    // ---- The state's dot on the navigation header (dark surface in both themes), so the dark theme's
+    // status colours (Dusk Neutral) are the ones that read on it. Used by WakeListener.ps1 for the state. ----
+    public static readonly Color StateOk = C(0x99e0ba);       // --ltg-success (Dusk Neutral)
+    public static readonly Color StateInfo = C(0xa1d1f4);     // --ltg-info (Dusk Neutral)
+    public static readonly Color StateWarn = C(0xf8c885);     // --ltg-warning (Dusk Neutral)
+    public static readonly Color StateBad = C(0xfcafb8);      // --ltg-danger (Dusk Neutral)
+    public static readonly Color StateNeutral = C(0xbcbec0);  // --ltg-neutral (Dusk Neutral)
+
+    // ---- Type (p.11): Segoe UI Variable / Segoe UI stands in for Sora on the desktop, at the scale's sizes (px) ----
+    public const float SizeTitle = 15f;   // --ltg-size-nav: the name on the navigation header
+    public const float SizeLabel = 14f;   // --ltg-size-label: section headings and button labels
+    public const float SizeBody = 14f;    // --ltg-size-body (compact density): rows
+    public const float SizeMeta = 13f;    // --ltg-size-meta: status, times, badges (the 13px floor)
+
+    // ---- Shape and metrics (p.12) ----
+    public const float RadiusControl = 8f;   // --ltg-radius-control: buttons, the banner
+    public const float RadiusDialog = 14f;   // --ltg-radius-dialog: the floating panel
+    public const float BadgeDot = 8f;        // --ltg-badge-dot
+
+    // ---- Theme colours ----
+    public Color NavTop, NavBottom, NavText, NavTextSecondary, NavIcon, NavDivider, NavHover;
+    public Color Surface, Subtle, Hover, Divider, ControlStrong, Text, TextSecondary, Heading, Link;
+    public Color Action, ActionHover, OnAction;
+    public Color Ok, OkSurface, Warn, WarnSurface, Bad, BadSurface, Info, InfoSurface, Neutral, NeutralSurface;
+    public int ShadowAlpha;
+    public bool Dark;
+
+    /// <summary>Signature (light): tokens.css :root.</summary>
+    public static readonly Ltg Light = new Ltg {
+      NavTop = C(0x133456), NavBottom = C(0x0a1b2c),          // --ltg-nav-top / --ltg-nav-bottom: the sidebar gradient
+      NavText = C(0xffffff), NavTextSecondary = C(0xc4d2de),  // --ltg-nav-text / --ltg-nav-text-secondary
+      NavIcon = C(0x8fb9d8), NavDivider = C(0x2a4a68), NavHover = C(0x1b3f63), // --ltg-nav-icon / -divider / -hover
+      Surface = C(0xffffff), Subtle = C(0xf0f4f7), Hover = C(0xe8eef3), // --ltg-surface / --ltg-subtle / --ltg-hover
+      Divider = C(0xdfe5ea), ControlStrong = C(0x2a5985),     // --ltg-divider / --ltg-control-strong
+      Text = C(0x183149), TextSecondary = C(0x526573), Heading = C(0x102b46), Link = C(0x245c80), // --ltg-text / -text-secondary / --ltg-heading / --ltg-link
+      Action = C(0x8fb9d8), ActionHover = C(0xa8d1ef), OnAction = C(0x0a1b2c), // on the navy: --ltg-soft-blue, --ltg-nav-focus, --ltg-navy-950
+      Ok = C(0x206446), OkSurface = C(0xedf8f1),              // --ltg-success / --ltg-success-surface
+      Warn = C(0x854700), WarnSurface = C(0xfff3e4),          // --ltg-warning / --ltg-warning-surface
+      Bad = C(0xaa293d), BadSurface = C(0xfff0f2),            // --ltg-danger / --ltg-danger-surface
+      Info = C(0x245c80), InfoSurface = C(0xedf3f7),          // --ltg-info / --ltg-info-surface
+      Neutral = C(0x536674), NeutralSurface = C(0xedf3f7),    // --ltg-neutral / --ltg-neutral-surface
+      ShadowAlpha = 4, Dark = false                           // --ltg-shadow-pop: 0 12px 32px -12px rgb(16 43 70 / 0.28)
+    };
+    /// <summary>Dusk Neutral (dark): tokens.css [data-dark-theme="dusk-neutral"].</summary>
+    public static readonly Ltg DuskNeutral = new Ltg {
+      NavTop = C(0x222326), NavBottom = C(0x17181b),          // --ltg-nav-top / --ltg-nav-bottom
+      NavText = C(0xffffff), NavTextSecondary = C(0xc5c7ca),  // --ltg-nav-text / --ltg-nav-text-secondary
+      NavIcon = C(0x90c5e9), NavDivider = C(0x36373b), NavHover = C(0x2f3033), // --ltg-nav-icon / -divider / -hover
+      Surface = C(0x252629), Subtle = C(0x2c2d30), Hover = C(0x333437), // --ltg-surface / --ltg-subtle / --ltg-hover
+      Divider = C(0x3a3b3f), ControlStrong = C(0xc8cbcd),     // --ltg-divider / --ltg-control-strong
+      Text = C(0xd7d9dc), TextSecondary = C(0xafb1b3), Heading = C(0xe6e8ea), Link = C(0xa0d2f3), // --ltg-text / -text-secondary / --ltg-heading / --ltg-link
+      Action = C(0x90c5e9), ActionHover = C(0xa3d9fd), OnAction = C(0x0a2230), // --ltg-action / -hover / --ltg-on-action
+      Ok = C(0x99e0ba), OkSurface = C(0x1f392b),              // --ltg-success / --ltg-success-surface
+      Warn = C(0xf8c885), WarnSurface = C(0x402f1b),          // --ltg-warning / --ltg-warning-surface
+      Bad = C(0xfcafb8), BadSurface = C(0x442a2e),            // --ltg-danger / --ltg-danger-surface
+      Info = C(0xa1d1f4), InfoSurface = C(0x213848),          // --ltg-info / --ltg-info-surface
+      Neutral = C(0xbcbec0), NeutralSurface = C(0x2e2f32),    // --ltg-neutral / --ltg-neutral-surface
+      ShadowAlpha = 6, Dark = true                           // --ltg-shadow-pop (dark): 0 12px 32px -12px rgb(0 0 0 / 0.7)
+    };
+
+    /// <summary>Follows Windows' app setting (Settings > Personalization > Colors): light, or Dusk Neutral when apps are dark.</summary>
+    public static Ltg Current() {
+      try {
+        using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize")) {
+          var v = k == null ? null : k.GetValue("AppsUseLightTheme");
+          if (v is int && (int)v == 0) return DuskNeutral;
+        }
+      } catch { }
+      return Light;
+    }
+
+    static string regular, semibold;
+    /// <summary>Segoe UI Variable (Windows 11) when it's there, else Segoe UI.</summary>
+    public static Font Font(float px, bool strong, float scale) {
+      if (regular == null) {
+        regular = Has("Segoe UI Variable Text") ? "Segoe UI Variable Text" : "Segoe UI";
+        semibold = Has("Segoe UI Variable Text Semibold") ? "Segoe UI Variable Text Semibold" : "Segoe UI Semibold";
+      }
+      return new Font(strong ? semibold : regular, px * scale, GraphicsUnit.Pixel);
+    }
+    static bool Has(string family) {
+      try { using (var f = new FontFamily(family)) return f.Name == family; } catch { return false; }
+    }
+  }
+
+  /// <summary>
+  /// The floating Smokey button: a rounded panel drawn into a per-pixel-alpha
+  /// (layered) window, so its edges are smooth, it has a soft shadow and it never flickers. It only
+  /// redraws when what it shows changes (or the pointer moves onto another button). Drawn with the
+  /// Limestone design system's tokens (class Ltg): the navigation gradient for the header, the working
+  /// surface for the list, the orange signal once (Start), status as a word and a shape.
+  /// What you do with it comes out as
   /// events: "start", "stop", "front", "activity", "menu", "moved|x,y",
   /// "expanded|1" or "expanded|0" (the arrow opens and closes the larger view),
-  /// "notice" (the notice strip at the bottom was clicked: install or retry an update, or join the meeting that's on),
+  /// "notice" (the notice banner at the bottom was clicked: install or retry an update, or join the meeting that's on),
   /// "mute" (the microphone button, shown only during a call), "hide" (the x),
   /// "restore" (the small chip it becomes when hidden during a call was clicked), "answer" and "decline"
   /// (the buttons while a meeting call rings), "video" (the camera button: start a video call). The window button (during a call)
@@ -29,21 +137,28 @@ namespace WakeUi {
     string title = "Smokey", status = "Starting", info = "", action = "", details = "";
     /// <summary>Showing the larger view: each detail on its own line.</summary>
     public bool Expanded;
-    Color dot = Color.FromArgb(251, 191, 36);
+    Color dot = Ltg.StateWarn;
     int level = -1;
     float scale = 1f;
     // The larger view's links (a line "words<tab>https://..." shows the words and a "Join" to click).
-    readonly System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<Rectangle, string>> links = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<Rectangle, string>>();
+    readonly List<KeyValuePair<Rectangle, string>> links = new List<KeyValuePair<Rectangle, string>>();
     Rectangle answerBox = Rectangle.Empty, declineBox = Rectangle.Empty, videoBox = Rectangle.Empty;
     string ringing = "";
     bool videoShown;
     Rectangle actionBox = Rectangle.Empty, arrowBox = Rectangle.Empty, noticeBox = Rectangle.Empty, micBox = Rectangle.Empty, closeBox = Rectangle.Empty, windowBox = Rectangle.Empty;
+    // The panel itself, inside the shadow's margin: clicks outside it (on the shadow) do nothing.
+    Rectangle bodyBox = Rectangle.Empty;
+    Rectangle hover = Rectangle.Empty;
     bool micShown, muted, mini;
     readonly ToolTip tip = new ToolTip { InitialDelay = 400, ShowAlways = true };
     string tipText = "";
     string shape = "ring", notice = "", noticeKind = "";
+    Ltg t = Ltg.Light;
+    readonly Timer themeCheck = new Timer { Interval = 4000 };
     /// <summary>The running version, drawn small after the status word.</summary>
     public string Version = "";
+    /// <summary>Draw with this theme instead of following Windows (for previews): "light", "dark" or "" (follow).</summary>
+    public string Theme = "";
     Point downAt; bool dragging, down;
 
     [DllImport("user32.dll")] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref Point pptDst, ref Size psize, IntPtr hdcSrc, ref Point pptSrc, int crKey, ref Blend pblend, int dwFlags);
@@ -58,6 +173,9 @@ namespace WakeUi {
     public Pill() {
       FormBorderStyle = FormBorderStyle.None; ShowInTaskbar = false; TopMost = true; StartPosition = FormStartPosition.Manual;
       using (var g = CreateGraphics()) scale = g.DpiX / 96f;
+      // Windows switched between light and dark apps: redraw in the other theme.
+      themeCheck.Tick += (s, e) => { if (Visible && Theme.Length == 0 && Ltg.Current() != t) Render(); };
+      themeCheck.Start();
     }
     protected override CreateParams CreateParams {
       get { var cp = base.CreateParams; cp.ExStyle |= 0x00080000 /* layered */ | 0x00000080 /* tool window */ | 0x08000000 /* no activate */; return cp; }
@@ -76,8 +194,8 @@ namespace WakeUi {
       this.status = status; this.dot = dot; this.info = info ?? ""; this.action = action ?? ""; this.level = level; this.details = details; this.shape = shape;
       Render();
     }
-    /// <summary>A line along the bottom that stays until cleared: kind "update" (click installs), "updating",
-    /// "updated", "failed" (click retries), "alert" (a SmokeMonitor incident) or "" for a plain note.</summary>
+    /// <summary>A banner along the bottom that stays until cleared: kind "update" (click installs), "updating",
+    /// "updated", "failed" (click retries), "alert" (a SmokeMonitor incident), "meeting" (click joins) or "" for a plain note.</summary>
     public void SetNotice(string text, string kind) {
       text = text ?? ""; kind = kind ?? "";
       if (text == notice && kind == noticeKind) return;
@@ -113,18 +231,26 @@ namespace WakeUi {
     public string Notice { get { return notice; } }
     public string NoticeKind { get { return noticeKind; } }
 
-    // The state's shape, in the dot's colour, centred on (cx, cy).
+    int S(float v) { return (int)Math.Round(v * scale); }
+    float F(float v) { return v * scale; }
+
+    // ---- Drawing helpers ----
+
+    // The state's shape, in the dot's colour, centred on (cx, cy). The navy-950 marks cut into it read on any state colour.
     void DrawShape(Graphics g, string kind, Color c, float cx, float cy) {
-      float r = S(6);
+      float r = F(6);
       using (var b = new SolidBrush(c))
       using (var pen = new Pen(c, Math.Max(2f, 2.2f * scale))) {
         switch (kind) {
           case "circle": g.FillEllipse(b, cx - r, cy - r, 2 * r, 2 * r); break;
-          case "oncall": g.FillEllipse(b, cx - r * 0.6f, cy - r * 0.6f, 1.2f * r, 1.2f * r); g.DrawEllipse(pen, cx - r - S(1), cy - r - S(1), 2 * r + S(2), 2 * r + S(2)); break;
-          case "pause": g.FillRectangle(b, cx - r * 0.85f, cy - r, r * 0.6f, 2 * r); g.FillRectangle(b, cx + r * 0.25f, cy - r, r * 0.6f, 2 * r); break;
+          case "oncall": g.FillEllipse(b, cx - r * 0.6f, cy - r * 0.6f, 1.2f * r, 1.2f * r); g.DrawEllipse(pen, cx - r - F(1), cy - r - F(1), 2 * r + F(2), 2 * r + F(2)); break;
+          case "pause":
+            using (var p1 = Round(new RectangleF(cx - r * 0.85f, cy - r, r * 0.6f, 2 * r), F(1.2f))) g.FillPath(b, p1);
+            using (var p2 = Round(new RectangleF(cx + r * 0.25f, cy - r, r * 0.6f, 2 * r), F(1.2f))) g.FillPath(b, p2);
+            break;
           case "warning":
-            g.FillPolygon(b, new[] { new PointF(cx, cy - r - S(1)), new PointF(cx + r + S(1), cy + r), new PointF(cx - r - S(1), cy + r) });
-            using (var mark = new Pen(Color.FromArgb(22, 48, 80), Math.Max(1.5f, 1.8f * scale))) { g.DrawLine(mark, cx, cy - r * 0.35f, cx, cy + r * 0.25f); g.DrawLine(mark, cx, cy + r * 0.55f, cx, cy + r * 0.7f); }
+            g.FillPolygon(b, new[] { new PointF(cx, cy - r - F(1)), new PointF(cx + r + F(1), cy + r), new PointF(cx - r - F(1), cy + r) });
+            using (var mark = new Pen(Ltg.OnSignal, Math.Max(1.5f, 1.8f * scale))) { g.DrawLine(mark, cx, cy - r * 0.35f, cx, cy + r * 0.25f); g.DrawLine(mark, cx, cy + r * 0.55f, cx, cy + r * 0.7f); }
             break;
           case "updating":
             pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round;
@@ -138,12 +264,12 @@ namespace WakeUi {
             g.DrawArc(pen, cx - r * 1.05f, cy - r * 1.05f, 2.1f * r, 2.1f * r, -50, 100);
             g.DrawArc(pen, cx - r * 1.05f, cy - r * 1.05f, 2.1f * r, 2.1f * r, 130, 100);
             break;
-          default: g.DrawEllipse(pen, cx - r + S(1), cy - r + S(1), 2 * r - S(2), 2 * r - S(2)); break;  // ring
+          default: g.DrawEllipse(pen, cx - r + F(1), cy - r + F(1), 2 * r - F(2), 2 * r - F(2)); break;  // ring
         }
       }
     }
 
-    // A microphone, crossed out when slashed.
+    // A microphone, crossed out when slashed (the gap in the header's colour).
     void DrawMic(Graphics g, float cx, float cy, float r, Color c, bool slashed) {
       using (var b = new SolidBrush(c))
       using (var pen = new Pen(c, Math.Max(1.5f, 1.7f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
@@ -152,15 +278,22 @@ namespace WakeUi {
         g.DrawLine(pen, cx, cy + r * 0.65f, cx, cy + r);
         g.DrawLine(pen, cx - r * 0.4f, cy + r, cx + r * 0.4f, cy + r);
         if (slashed) {
-          using (var gap = new Pen(Color.FromArgb(22, 48, 80), Math.Max(3.5f, 4f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(gap, cx - r * 0.95f, cy - r * 0.95f, cx + r * 0.95f, cy + r * 0.95f);
+          using (var gap = new Pen(t.NavTop, Math.Max(3.5f, 4f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawLine(gap, cx - r * 0.95f, cy - r * 0.95f, cx + r * 0.95f, cy + r * 0.95f);
           g.DrawLine(pen, cx - r * 0.95f, cy - r * 0.95f, cx + r * 0.95f, cy + r * 0.95f);
         }
       }
     }
-    // The round microphone button: filled and crossed out while muted.
+
+    // A quiet icon button on the navigation header: a rounded square (control radius), a touch lighter on hover.
+    void IconButton(Graphics g, Rectangle box, bool quiet) {
+      int a = hover == box ? 46 : quiet ? 0 : 24;
+      if (a > 0) using (var p = Round(box, F(Ltg.RadiusControl))) using (var b = new SolidBrush(Color.FromArgb(a, 255, 255, 255))) g.FillPath(b, p);
+    }
+    // The round microphone button: filled in the warning colour and crossed out while muted.
     void DrawMicButton(Graphics g, Rectangle box) {
-      using (var ring = new SolidBrush(muted ? Color.FromArgb(251, 191, 36) : Color.FromArgb(50, 148, 163, 184))) g.FillEllipse(ring, box);
-      var c = muted ? Color.FromArgb(22, 48, 80) : Color.White;
+      if (muted) using (var p = Round(box, F(Ltg.RadiusControl))) using (var fill = new SolidBrush(Ltg.StateWarn)) g.FillPath(fill, p);
+      else IconButton(g, box, false);
+      var c = muted ? Ltg.OnSignal : t.NavText;
       float cx = box.X + box.Width / 2f, cy = box.Y + box.Height / 2f, r = box.Width * 0.27f;
       using (var b = new SolidBrush(c))
       using (var pen = new Pen(c, Math.Max(1.5f, 1.6f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
@@ -168,219 +301,514 @@ namespace WakeUi {
         g.DrawArc(pen, cx - r * 0.7f, cy - r * 0.55f, r * 1.4f, r * 1.2f, 0, 180);
         g.DrawLine(pen, cx, cy + r * 0.65f, cx, cy + r);
         if (muted) {
-          using (var gap = new Pen(Color.FromArgb(251, 191, 36), Math.Max(3.5f, 4f * scale)) { StartCap = LineCap.Round }) g.DrawLine(gap, cx - r, cy - r, cx + r, cy + r);
+          using (var gap = new Pen(Ltg.StateWarn, Math.Max(3.5f, 4f * scale)) { StartCap = LineCap.Round }) g.DrawLine(gap, cx - r, cy - r, cx + r, cy + r);
           g.DrawLine(pen, cx - r, cy - r, cx + r, cy + r);
         }
       }
     }
+    // A text button: signal (orange, once), danger, or action (soft blue on the navy). Words on every button.
+    Rectangle TextButton(Graphics g, Font f, string words, int right, int y, string kind) {
+      var size = g.MeasureString(words, f);
+      var box = new Rectangle(right - (int)size.Width - S(24), y, (int)size.Width + S(24), S(30));
+      bool on = hover == box;
+      Color fill, fg;
+      switch (kind) {
+        case "signal": fill = on ? Ltg.SignalHover : Ltg.Signal; fg = Ltg.OnSignal; break;
+        case "danger": fill = on ? Ltg.DangerFillHover : Ltg.DangerFill; fg = Ltg.OnDangerFill; break;
+        default: fill = on ? t.ActionHover : t.Action; fg = t.OnAction; break;
+      }
+      using (var p = Round(box, F(Ltg.RadiusControl))) {
+        using (var b = new SolidBrush(fill)) g.FillPath(b, p);
+        // --ltg-sheen: a quiet light from the top, as the system's buttons have.
+        using (var sheen = new LinearGradientBrush(new Rectangle(box.X, box.Y - 1, box.Width, box.Height + 2), Color.FromArgb(31, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90f)) g.FillPath(sheen, p);
+      }
+      using (var b = new SolidBrush(fg)) g.DrawString(words, f, b, box.X + (box.Width - size.Width) / 2f, box.Y + (box.Height - size.Height) / 2f);
+      return box;
+    }
+    // A tone's glyph (status as shape, never colour alone): ok a ticked circle, warn a triangle, bad a diamond,
+    // info a ringed dot, neutral a small dot, todo an open circle.
+    void Glyph(Graphics g, string tone, float cx, float cy) {
+      float r = F(4.5f);
+      Color c = ToneColor(tone);
+      using (var b = new SolidBrush(c))
+      using (var pen = new Pen(c, Math.Max(1.4f, 1.5f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+        switch (tone) {
+          case "ok":
+            g.FillEllipse(b, cx - r, cy - r, 2 * r, 2 * r);
+            using (var tick = new Pen(t.Surface, Math.Max(1.3f, 1.4f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+              g.DrawLines(tick, new[] { new PointF(cx - r * 0.5f, cy), new PointF(cx - r * 0.1f, cy + r * 0.42f), new PointF(cx + r * 0.55f, cy - r * 0.4f) });
+            break;
+          case "warn": case "late":
+            g.FillPolygon(b, new[] { new PointF(cx, cy - r * 1.1f), new PointF(cx + r * 1.1f, cy + r * 0.85f), new PointF(cx - r * 1.1f, cy + r * 0.85f) });
+            break;
+          case "bad": g.FillPolygon(b, new[] { new PointF(cx, cy - r * 1.1f), new PointF(cx + r * 1.1f, cy), new PointF(cx, cy + r * 1.1f), new PointF(cx - r * 1.1f, cy) }); break;
+          case "info": g.DrawEllipse(pen, cx - r, cy - r, 2 * r, 2 * r); g.FillEllipse(b, cx - r * 0.4f, cy - r * 0.4f, r * 0.8f, r * 0.8f); break;
+          case "todo": g.DrawEllipse(pen, cx - r * 0.85f, cy - r * 0.85f, 1.7f * r, 1.7f * r); break;
+          case "todo-late": using (var wp = new Pen(t.Warn, Math.Max(1.6f, 1.8f * scale))) g.DrawEllipse(wp, cx - r * 0.85f, cy - r * 0.85f, 1.7f * r, 1.7f * r); break;
+          default: g.FillEllipse(b, cx - r * 0.5f, cy - r * 0.5f, r, r); break;
+        }
+      }
+    }
+    Color ToneColor(string tone) {
+      switch (tone) { case "ok": return t.Ok; case "warn": case "late": return t.Warn; case "bad": return t.Bad; case "info": return t.Info; default: return t.TextSecondary; }
+    }
+    Color ToneSurface(string tone) {
+      switch (tone) { case "ok": return t.OkSurface; case "warn": case "late": return t.WarnSurface; case "bad": return t.BadSurface; case "info": return t.InfoSurface; default: return t.NeutralSurface; }
+    }
+    // A StatusBadge: a tinted pill with the tone's dot and a word. Right-aligned at `right`; returns its left edge.
+    int Badge(Graphics g, Font f, string words, string tone, int right, float cy) {
+      var size = g.MeasureString(words, f);
+      int w = (int)size.Width + S(Ltg.BadgeDot) + S(14), h = S(20);
+      var box = new Rectangle(right - w, (int)(cy - h / 2f), w, h);
+      using (var p = Round(box, h / 2f)) using (var b = new SolidBrush(ToneSurface(tone))) g.FillPath(b, p);
+      using (var b = new SolidBrush(ToneColor(tone))) {
+        float d = F(Ltg.BadgeDot) * 0.75f;
+        g.FillEllipse(b, box.X + S(7), cy - d / 2, d, d);
+        g.DrawString(words, f, b, box.X + S(7) + d + S(3), cy - size.Height / 2f);
+      }
+      return box.X;
+    }
 
-    int S(float v) { return (int)Math.Round(v * scale); }
+    // ---- The larger view's rows ----
+
+    class Row { public string Kind = "", Text = "", Extra = "", Url = "", Tone = ""; public bool Late; public int H; }
+    static readonly string[] Quiet = { "Nothing", "No orders", "None yet", "Checking", "Reading your day", "Choose what to show", "All clear" };
+
+    // Each line of the details as a row: a heading in sentence case ("Due today · 7 · 3 late"), a to-do with a
+    // Late badge instead of "(late)", a meeting with its time and a Join button, a SmokeMonitor item with its tone.
+    List<Row> Rows(string[] lines) {
+      var rows = new List<Row>(); string section = "";
+      foreach (var raw in lines) {
+        var r = new Row();
+        if (raw.StartsWith("#")) {
+          var h = raw.Substring(1).Trim();
+          section = h.StartsWith("SmokeMonitor", StringComparison.OrdinalIgnoreCase) ? "monitor"
+            : h.StartsWith("Meetings on now", StringComparison.OrdinalIgnoreCase) ? "live"
+            : h.IndexOf("meetings", StringComparison.OrdinalIgnoreCase) >= 0 ? "meetings"
+            : h.StartsWith("High priority", StringComparison.OrdinalIgnoreCase) || h.StartsWith("Due today", StringComparison.OrdinalIgnoreCase) ? "todo" : "";
+          // "Due today (7, 3 late)" becomes "Due today · 7 · 3 late".
+          int open = h.LastIndexOf(" (");
+          if (open > 0 && h.EndsWith(")")) h = h.Substring(0, open) + " · " + h.Substring(open + 2, h.Length - open - 3).Replace(", ", " · ");
+          r.Kind = "head"; r.Text = h; r.H = rows.Count == 0 ? S(28) : S(35);
+          rows.Add(r); continue;
+        }
+        int tab = raw.IndexOf('\t');
+        string text = tab < 0 ? raw : raw.Substring(0, tab), url = tab < 0 ? "" : raw.Substring(tab + 1).Trim();
+        r.Url = url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? url : "";
+        r.H = S(25); r.Kind = "item";
+        if (text.EndsWith(" (late)")) { r.Late = true; text = text.Substring(0, text.Length - 7); }
+        bool quiet = false;
+        foreach (var q in Quiet) if (text.StartsWith(q, StringComparison.OrdinalIgnoreCase)) quiet = true;
+        if (text.StartsWith("...and ") || text.StartsWith("…and ") || (text.StartsWith("and ") && text.EndsWith(" more"))) { r.Kind = "more"; text = text.TrimStart('.', '…'); text = "…" + text; }
+        else if (section == "monitor") {
+          if (text.StartsWith("All clear")) r.Tone = "ok";
+          else if (text.StartsWith("Warning: ") || text.StartsWith("Couldn't check")) { r.Tone = "warn"; if (text.StartsWith("Warning: ")) { r.Extra = "Warning"; text = text.Substring(9); } }
+          else {
+            int colon = text.IndexOf(": ");
+            if (colon > 0 && colon < 16) {
+              r.Extra = text.Substring(0, colon); text = text.Substring(colon + 2);
+              var sev = r.Extra.ToLowerInvariant();
+              r.Tone = sev.Contains("minor") || sev.Contains("low") || sev.Contains("warn") ? "warn" : "bad";
+            } else r.Tone = "bad";
+          }
+        }
+        else if (quiet) r.Kind = "quiet";
+        else if (section == "meetings") {
+          int gap = text.IndexOf("  ");
+          if (gap > 0) { r.Extra = text.Substring(0, gap); text = text.Substring(gap + 2).Trim(); }
+          r.Kind = "meeting"; r.Tone = r.Extra == "Now" ? "info" : "";
+        }
+        else if (section == "live") r.Tone = "info";
+        else if (section == "todo") r.Tone = "todo";
+        r.Text = text;
+        rows.Add(r);
+      }
+      return rows;
+    }
+
+    // ---- Rendering ----
+
+    void Shadow(Graphics g, Rectangle body, float radius) {
+      // --ltg-shadow-pop as stacked soft layers: darkest just under the panel, fading out over its margin.
+      int n = S(16);
+      for (int i = n; i >= 1; i--) {
+        var r = new RectangleF(body.X - i * 0.75f, body.Y - i * 0.5f + F(5), body.Width + i * 1.5f, body.Height + i * 1.1f);
+        using (var p = Round(r, radius + i * 0.6f)) using (var b = new SolidBrush(Color.FromArgb(t.ShadowAlpha, 0, 0, 0))) g.FillPath(b, p);
+      }
+    }
+    // The navigation gradient (the sidebar's) with its soft-blue glow at the top left and the light top edge.
+    void NavFill(Graphics g, GraphicsPath clip, Rectangle area) {
+      using (var fill = new LinearGradientBrush(new Rectangle(area.X, area.Y - 1, area.Width, area.Height + 2), t.NavTop, t.NavBottom, 90f)) g.FillPath(fill, clip);
+      var state = g.Save();
+      g.SetClip(clip, CombineMode.Intersect);
+      using (var glowPath = new GraphicsPath()) {
+        var gr = new RectangleF(area.X - F(60), area.Y - F(70), F(200), F(150));
+        glowPath.AddEllipse(gr);
+        using (var glow = new PathGradientBrush(glowPath) { CenterColor = Ltg.NavGlow, SurroundColors = new[] { Color.FromArgb(0, Ltg.NavGlow) } }) g.FillEllipse(glow, gr);
+      }
+      using (var edge = new Pen(Ltg.NavEdge, Math.Max(1, scale))) g.DrawLine(edge, area.X + F(10), area.Y + 0.5f, area.Right - F(10), area.Y + 0.5f);
+      g.Restore(state);
+    }
 
     // The small chip it becomes when hidden during a call: the state and the microphone button. Click it to show the button again.
     void RenderMini() {
-      int w = S(176), h = S(46);
+      int ml = S(14), mt = S(10), mb = S(20);
+      int bw = S(184), bh = S(48);
+      int w = bw + 2 * ml, h = bh + mt + mb;
       using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
       using (var g = Graphics.FromImage(bmp)) {
         g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         g.Clear(Color.Transparent);
-        using (var path = Round(new RectangleF(0.5f, 0.5f, w - 1, h - 1), S(23)))
-        using (var fill = new LinearGradientBrush(new Point(0, 0), new Point(0, h), Color.FromArgb(242, 22, 48, 80), Color.FromArgb(242, 12, 30, 54)))
-        using (var edge = new Pen(Color.FromArgb(90, 148, 163, 184), Math.Max(1, scale))) { g.FillPath(fill, path); g.DrawPath(edge, path); }
-        using (var halo = new SolidBrush(Color.FromArgb(60, dot))) g.FillEllipse(halo, S(10), S(13), S(20), S(20));
-        DrawShape(g, shape, dot, S(20), S(23));
-        using (var tf = new Font("Segoe UI Semibold", 9.5f * 96f / 72f * scale, GraphicsUnit.Pixel))
-        using (var sf = new Font("Segoe UI", 8f * 96f / 72f * scale, GraphicsUnit.Pixel))
-        using (var dim = new SolidBrush(Color.FromArgb(203, 213, 225))) {
+        bodyBox = new Rectangle(ml, mt, bw, bh);
+        Shadow(g, bodyBox, bh / 2f);
+        using (var path = Round(new RectangleF(bodyBox.X, bodyBox.Y, bodyBox.Width, bodyBox.Height), bh / 2f)) NavFill(g, path, bodyBox);
+        DrawStateDot(g, bodyBox.X + S(24), bodyBox.Y + bh / 2f);
+        using (var tf = Ltg.Font(Ltg.SizeLabel, true, scale))
+        using (var sf = Ltg.Font(Ltg.SizeMeta, false, scale))
+        using (var tb = new SolidBrush(t.NavText))
+        using (var dim = new SolidBrush(t.NavTextSecondary)) {
           var one = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-          g.DrawString(title, tf, Brushes.White, S(36), S(4));
-          g.DrawString(status, sf, dim, new RectangleF(S(37), S(23), w - S(86), S(18)), one);
+          g.DrawString(title, tf, tb, bodyBox.X + S(42), bodyBox.Y + S(5));
+          g.DrawString(status, sf, dim, new RectangleF(bodyBox.X + S(42), bodyBox.Y + S(24), bw - S(90), S(19)), one);
         }
-        micBox = micShown ? new Rectangle(w - S(40), S(9), S(28), S(28)) : Rectangle.Empty;
+        micBox = micShown ? new Rectangle(bodyBox.Right - S(42), bodyBox.Y + S(10), S(28), S(28)) : Rectangle.Empty;
         if (micShown) DrawMicButton(g, micBox);
-        actionBox = arrowBox = noticeBox = closeBox = windowBox = Rectangle.Empty;
+        actionBox = arrowBox = noticeBox = closeBox = windowBox = answerBox = declineBox = videoBox = Rectangle.Empty;
+        links.Clear();
         Apply(bmp);
       }
     }
 
+    // The state: its shape in its colour, on a soft halo.
+    void DrawStateDot(Graphics g, float cx, float cy) {
+      using (var halo = new SolidBrush(Color.FromArgb(48, dot))) g.FillEllipse(halo, cx - F(11), cy - F(11), F(22), F(22));
+      DrawShape(g, shape, dot, cx, cy);
+    }
+
     public void Render() {
       if (!IsHandleCreated) CreateHandle();
+      t = Theme == "dark" ? Ltg.DuskNeutral : Theme == "light" ? Ltg.Light : Ltg.Current();
       if (mini && ringing.Length == 0) { RenderMini(); return; }
-      {
-        // Drawn in pixels at the screen's DPI, so it's sharp on a scaled display.
-        var lines = Expanded ? details.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
-        bool showInfo = !Expanded && info.Length > 0;
-        // Room for the x, and for the microphone button during a call.
-        int w = S((Expanded ? 320 : showInfo ? 270 : 240) + 30 + (micShown ? 64 : 0) + (ringing.Length > 0 ? 110 : 0) + (videoShown && ringing.Length == 0 ? 32 : 0));
-        int h = Expanded ? S(58) + lines.Length * S(19) + S(10) : S(showInfo ? 66 : 50);
-        int top = h;  // where the notice strip starts
-        // The notice wraps to a second line rather than cutting off what it says.
-        int noticeLines = 0;
-        if (notice.Length > 0) {
-          using (var tmp = new Bitmap(1, 1)) using (var mg = Graphics.FromImage(tmp))
-          using (var nf = new Font("Segoe UI Semibold", 9f * 96f / 72f * scale, GraphicsUnit.Pixel))
-            noticeLines = Math.Min(3, (int)Math.Ceiling(mg.MeasureString("!  " + notice, nf).Width * 1.1f / (w - S(30))));
-          noticeLines = Math.Max(1, noticeLines);
-          h += S(30) + (noticeLines - 1) * S(16);
+      // Drawn in pixels at the screen's DPI, so it's sharp on a scaled display.
+      var lines = Expanded ? details.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries) : new string[0];
+      var rows = Rows(lines);
+      bool showInfo = !Expanded && info.Length > 0;
+      // The shadow's margin around the panel.
+      int ml = S(14), mt = S(10), mb = S(22);
+      // Room for the x, and for the microphone button during a call.
+      int bw = S((Expanded ? 344 : showInfo ? 282 : 252) + 34 + (micShown ? 68 : 0) + (ringing.Length > 0 ? 150 : 0) + (videoShown && ringing.Length == 0 ? 34 : 0));
+      int head = S(54), infoH = showInfo ? S(22) : 0;
+      int listH = 0;
+      foreach (var r in rows) listH += r.H;
+      if (rows.Count > 0) listH += S(10) + S(8);  // the list's top and bottom padding
+      int pad = S(14);
+      // The banner wraps to a second or third line rather than cutting off what it says.
+      int noticeH = 0;
+      if (notice.Length > 0)
+        using (var nf = Ltg.Font(Ltg.SizeLabel, false, scale))
+        using (var nfs = Ltg.Font(Ltg.SizeLabel, true, scale))
+        using (var tmp = new Bitmap(1, 1)) using (var mg = Graphics.FromImage(tmp)) {
+          mg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+          bool clickable = noticeKind == "update" || noticeKind == "failed" || noticeKind == "meeting";
+          float textW = bw - S(20) - S(32) - (clickable ? S(26) : S(12));
+          int lineH = (int)Math.Ceiling(nf.GetHeight(mg));
+          noticeH = Math.Min(3, NoticeLines(mg, nf, nfs, textW)) * lineH + S(18) + S(10);  // the banner and its margin
         }
-        bool twoLines = noticeLines > 1;
-        using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
-        using (var g = Graphics.FromImage(bmp)) {
-          g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-          g.Clear(Color.Transparent);
-          using (var path = Round(new RectangleF(0.5f, 0.5f, w - 1, h - 1), S(14)))
-          using (var fill = new LinearGradientBrush(new Point(0, 0), new Point(0, h), Color.FromArgb(242, 22, 48, 80), Color.FromArgb(242, 12, 30, 54)))
-          using (var edge = new Pen(Color.FromArgb(90, 148, 163, 184), Math.Max(1, scale))) { g.FillPath(fill, path); g.DrawPath(edge, path); }
-          // The status dot, with a soft halo.
-          using (var halo = new SolidBrush(Color.FromArgb(60, dot))) g.FillEllipse(halo, S(12), S(15), S(20), S(20));
-          DrawShape(g, shape, dot, S(22), S(25));
-          using (var tf = new Font("Segoe UI Semibold", 10.5f * 96f / 72f * scale, GraphicsUnit.Pixel))
-          using (var sf = new Font("Segoe UI", 8.75f * 96f / 72f * scale, GraphicsUnit.Pixel))
-          using (var bf = new Font("Segoe UI Semibold", 9f * 96f / 72f * scale, GraphicsUnit.Pixel)) {
-            g.DrawString(title, tf, Brushes.White, S(38), S(5));
-            using (var muted = new SolidBrush(Color.FromArgb(203, 213, 225))) {
-              g.DrawString(status, sf, muted, S(39), S(26));
-              if (Version.Length > 0)
-                using (var vf = new Font("Segoe UI", 7.5f * 96f / 72f * scale, GraphicsUnit.Pixel))
-                using (var dim = new SolidBrush(Color.FromArgb(148, 163, 184)))
-                  g.DrawString(Version, vf, dim, S(39) + g.MeasureString(status, sf).Width + S(4), S(28));
-              var one = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
-              if (showInfo) g.DrawString(info, sf, muted, new RectangleF(S(14), S(45), w - S(24), S(18)), one);
-              // The larger view: a rule, then each line (headings in small capitals).
-              if (Expanded) {
-                using (var rule = new Pen(Color.FromArgb(60, 148, 163, 184), Math.Max(1, scale))) g.DrawLine(rule, S(14), S(50), w - S(14), S(50));
-                using (var hf = new Font("Segoe UI Semibold", 7.5f * 96f / 72f * scale, GraphicsUnit.Pixel))
-                using (var head = new SolidBrush(Color.FromArgb(148, 163, 184)))
-                using (var body = new SolidBrush(Color.FromArgb(226, 232, 240))) {
-                  float y = S(56);
-                  links.Clear();
-                  foreach (var raw in lines) {
-                    if (raw.StartsWith("#")) g.DrawString(raw.Substring(1).Trim().ToUpperInvariant(), hf, head, new RectangleF(S(14), y + S(3), w - S(28), S(18)), one);
-                    else {
-                      int tab = raw.IndexOf('	');
-                      string text = tab < 0 ? raw : raw.Substring(0, tab), url = tab < 0 ? "" : raw.Substring(tab + 1).Trim();
-                      bool link = url.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
-                      int room = 0;
-                      if (link)
-                        using (var lf = new Font("Segoe UI Semibold", 8.75f * 96f / 72f * scale, FontStyle.Underline, GraphicsUnit.Pixel))
-                        using (var lb = new SolidBrush(Color.FromArgb(147, 197, 253))) {
-                          // A word (underlined) as well as a colour, so it reads as a link without colour.
-                          var size = g.MeasureString("Join", lf);
-                          room = (int)size.Width + S(8);
-                          int lx = w - S(14) - (int)size.Width;
-                          g.DrawString("Join", lf, lb, lx, y);
-                          links.Add(new System.Collections.Generic.KeyValuePair<Rectangle, string>(new Rectangle(lx - S(4), (int)y - S(2), (int)size.Width + S(8), S(21)), url));
-                        }
-                      g.DrawString(text, sf, body, new RectangleF(S(18), y, w - S(32) - room, S(19)), one);
-                    }
-                    y += S(19);
-                  }
-                }
-              }
+      int surfaceH = listH + noticeH + (noticeH > 0 && rows.Count == 0 ? S(0) : 0);
+      int bh = head + infoH + surfaceH;
+      int w = bw + 2 * ml, h = bh + mt + mb;
+      using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
+      using (var g = Graphics.FromImage(bmp)) {
+        g.SmoothingMode = SmoothingMode.AntiAlias; g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.Clear(Color.Transparent);
+        bodyBox = new Rectangle(ml, mt, bw, bh);
+        float radius = F(Ltg.RadiusDialog);
+        Shadow(g, bodyBox, radius);
+        var navArea = new Rectangle(bodyBox.X, bodyBox.Y, bw, head + infoH);
+        using (var path = Round(new RectangleF(bodyBox.X, bodyBox.Y, bw, bh), radius)) {
+          // The working surface under everything, then the navigation header over its top.
+          using (var sb = new SolidBrush(t.Surface)) g.FillPath(sb, path);
+          var st = g.Save();
+          g.SetClip(new Rectangle(navArea.X, navArea.Y, navArea.Width, navArea.Height + (surfaceH == 0 ? S(2) : 0)));
+          NavFill(g, path, navArea);
+          g.Restore(st);
+          // A hairline round the whole panel so it holds its edge on a light or dark desktop.
+          using (var edge = new Pen(Color.FromArgb(t.Dark ? 70 : 40, t.Dark ? 255 : 16, t.Dark ? 255 : 43, t.Dark ? 255 : 70), Math.Max(1, scale)))
+          using (var ep = Round(new RectangleF(bodyBox.X + 0.5f, bodyBox.Y + 0.5f, bw - 1, bh - 1), radius)) g.DrawPath(edge, ep);
+        }
+        int ox = bodyBox.X, oy = bodyBox.Y;
+        DrawStateDot(g, ox + S(26), oy + head / 2f);
+        using (var tf = Ltg.Font(Ltg.SizeTitle, true, scale))
+        using (var sf = Ltg.Font(Ltg.SizeMeta, false, scale))
+        using (var bf = Ltg.Font(Ltg.SizeLabel, true, scale))
+        using (var navText = new SolidBrush(t.NavText))
+        using (var navDim = new SolidBrush(t.NavTextSecondary)) {
+          var one = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+          // ---- The buttons, right to left ----
+          // The x that hides the button (from the menu, or the chip during a call, it comes back).
+          closeBox = new Rectangle(bodyBox.Right - S(10) - S(28), oy + S(13), S(28), S(28));
+          IconButton(g, closeBox, true);
+          using (var pen = new Pen(t.NavTextSecondary, Math.Max(1.5f, 1.6f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+            float cx = closeBox.X + closeBox.Width / 2f, cy = closeBox.Y + closeBox.Height / 2f, d = F(4.5f);
+            g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d); g.DrawLine(pen, cx - d, cy + d, cx + d, cy - d);
+          }
+          // Start (the one orange signal) or Stop / Hang up (danger).
+          actionBox = Rectangle.Empty;
+          if (action.Length > 0 && ringing.Length == 0) {
+            var stop = action == "Stop" || action == "Hang up";
+            actionBox = TextButton(g, bf, action, closeBox.X - S(6), oy + S(12), stop ? "danger" : "signal");
+          }
+          // A meeting call ringing: Answer and Decline, words as well as colours.
+          answerBox = declineBox = Rectangle.Empty;
+          if (ringing.Length > 0) {
+            answerBox = TextButton(g, bf, "Answer", closeBox.X - S(6), oy + S(12), "action");
+            declineBox = TextButton(g, bf, "Decline", answerBox.X - S(6), oy + S(12), "danger");
+          }
+          int right = !declineBox.IsEmpty ? declineBox.X - S(6) : actionBox.IsEmpty ? closeBox.X - S(4) : actionBox.X - S(6);
+          // The microphone button, during a call.
+          micBox = Rectangle.Empty;
+          if (micShown) { micBox = new Rectangle(right - S(28), oy + S(13), S(28), S(28)); DrawMicButton(g, micBox); right = micBox.X - S(4); }
+          // The button for Smokey's window (the Ask chat, phone-sized), during a call: shows it, or tucks it away.
+          windowBox = Rectangle.Empty;
+          if (micShown) {
+            windowBox = new Rectangle(right - S(28), oy + S(13), S(28), S(28));
+            IconButton(g, windowBox, false);
+            using (var pen = new Pen(t.NavText, Math.Max(1.4f, 1.5f * scale))) {
+              float cx = windowBox.X + windowBox.Width / 2f, cy = windowBox.Y + windowBox.Height / 2f;
+              using (var phone = Round(new RectangleF(cx - F(4.5f), cy - F(7), F(9), F(14)), F(2))) g.DrawPath(pen, phone);
+              g.DrawLine(pen, cx - F(1.5f), cy + F(4.5f), cx + F(1.5f), cy + F(4.5f));
             }
-            // The notice strip: a symbol and words as well as a colour, so it reads without colour.
-            noticeBox = Rectangle.Empty;
-            if (notice.Length > 0) {
-              var box = new Rectangle(S(8), top, w - S(16), S(24) + (noticeLines - 1) * S(16));
-              Color tint; string mark;
-              switch (noticeKind) {
-                case "update": tint = Color.FromArgb(37, 99, 235); mark = "\u2193"; break;       // down arrow
-                case "updating": tint = Color.FromArgb(161, 98, 7); mark = "\u21BB"; break;      // circling arrow
-                case "updated": tint = Color.FromArgb(21, 128, 61); mark = "\u2713"; break;      // tick
-                case "failed": tint = Color.FromArgb(185, 28, 28); mark = "!"; break;
-                case "alert": tint = Color.FromArgb(185, 28, 28); mark = "\u26A0"; break;       // warning sign
-                case "meeting": tint = Color.FromArgb(14, 116, 144); mark = "\u25B6"; break;    // play triangle: a meeting to join
-                default: tint = Color.FromArgb(71, 85, 105); mark = "\u2022"; break;
-              }
-              using (var np = Round(box, S(8))) using (var nb = new SolidBrush(tint)) g.FillPath(nb, np);
-              var wrap = new StringFormat { Trimming = StringTrimming.EllipsisWord, LineAlignment = StringAlignment.Center };
-              if (!twoLines) wrap.FormatFlags = StringFormatFlags.NoWrap;
-              g.DrawString(mark + "  " + notice, bf, Brushes.White, new RectangleF(box.X + S(8), box.Y + S(1), box.Width - S(14), box.Height - S(2)), wrap);
-              if (noticeKind == "update" || noticeKind == "failed" || noticeKind == "meeting") noticeBox = box;
+            right = windowBox.X - S(4);
+          }
+          // The camera button: start a video call (a teammate picker, or a meeting on its own).
+          videoBox = Rectangle.Empty;
+          if (videoShown && ringing.Length == 0) {
+            videoBox = new Rectangle(right - S(28), oy + S(13), S(28), S(28));
+            IconButton(g, videoBox, false);
+            using (var pen = new Pen(t.NavText, Math.Max(1.4f, 1.5f * scale)) { LineJoin = LineJoin.Round }) {
+              float cx = videoBox.X + videoBox.Width / 2f, cy = videoBox.Y + videoBox.Height / 2f;
+              using (var body = Round(new RectangleF(cx - F(7), cy - F(4.5f), F(9.5f), F(9)), F(2))) g.DrawPath(pen, body);
+              g.DrawPolygon(pen, new[] { new PointF(cx + F(3.5f), cy - F(1.5f)), new PointF(cx + F(7), cy - F(4)), new PointF(cx + F(7), cy + F(4)), new PointF(cx + F(3.5f), cy + F(1.5f)) });
             }
-            // The mic level, a thin bar under the title, while listening.
-            if (level >= 0) {
-              using (var track = new SolidBrush(Color.FromArgb(70, 148, 163, 184))) g.FillRectangle(track, S(92), S(14), S(40), S(3));
-              using (var b = new SolidBrush(dot)) g.FillRectangle(b, S(92), S(14), S(40) * Math.Min(100, level) / 100, S(3));
-            }
-            // The x that hides the button (from the menu, or the chip during a call, it comes back).
-            closeBox = new Rectangle(w - S(10) - S(22), S(14), S(22), S(22));
-            using (var ring = new SolidBrush(Color.FromArgb(36, 148, 163, 184))) g.FillEllipse(ring, closeBox);
-            using (var pen = new Pen(Color.FromArgb(203, 213, 225), Math.Max(1.5f, 1.5f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-              float cx = closeBox.X + closeBox.Width / 2f, cy = closeBox.Y + closeBox.Height / 2f, d = S(4);
-              g.DrawLine(pen, cx - d, cy - d, cx + d, cy + d); g.DrawLine(pen, cx - d, cy + d, cx + d, cy - d);
-            }
-            // The Start or Stop button.
-            actionBox = Rectangle.Empty;
-            if (action.Length > 0) {
-              var size = g.MeasureString(action, bf);
-              actionBox = new Rectangle(closeBox.X - S(6) - (int)size.Width - S(20), S(11), (int)size.Width + S(20), S(28));
-              var stop = action == "Stop" || action == "Hang up";
-              using (var p = Round(actionBox, S(14)))
-              using (var b = new SolidBrush(stop ? Color.FromArgb(190, 18, 60) : Color.FromArgb(234, 88, 12))) g.FillPath(b, p);
-              g.DrawString(action, bf, Brushes.White, actionBox.X + S(10), actionBox.Y + (actionBox.Height - size.Height) / 2);
-            }
-            // A meeting call ringing: Answer and Decline, words as well as colours.
-            answerBox = declineBox = Rectangle.Empty;
-            if (ringing.Length > 0) {
-              actionBox = Rectangle.Empty;
-              var ans = g.MeasureString("Answer", bf); var dec = g.MeasureString("Decline", bf);
-              answerBox = new Rectangle(closeBox.X - S(6) - (int)ans.Width - S(20), S(11), (int)ans.Width + S(20), S(28));
-              declineBox = new Rectangle(answerBox.X - S(6) - (int)dec.Width - S(20), S(11), (int)dec.Width + S(20), S(28));
-              using (var p = Round(answerBox, S(14))) using (var b = new SolidBrush(Color.FromArgb(21, 128, 61))) g.FillPath(b, p);
-              using (var p = Round(declineBox, S(14))) using (var b = new SolidBrush(Color.FromArgb(190, 18, 60))) g.FillPath(b, p);
-              g.DrawString("Answer", bf, Brushes.White, answerBox.X + S(10), answerBox.Y + (answerBox.Height - ans.Height) / 2);
-              g.DrawString("Decline", bf, Brushes.White, declineBox.X + S(10), declineBox.Y + (declineBox.Height - dec.Height) / 2);
-            }
-            // The microphone button, during a call.
-            int right = !declineBox.IsEmpty ? declineBox.X - S(6) : actionBox.IsEmpty ? closeBox.X - S(6) : actionBox.X - S(6);
-            micBox = Rectangle.Empty;
-            if (micShown) { micBox = new Rectangle(right - S(26), S(12), S(26), S(26)); DrawMicButton(g, micBox); right = micBox.X - S(6); }
-            // The button for Smokey's window (the Ask chat, phone-sized), during a call: shows it, or tucks it away.
-            windowBox = Rectangle.Empty;
-            if (micShown) {
-              windowBox = new Rectangle(right - S(26), S(12), S(26), S(26));
-              using (var ring = new SolidBrush(Color.FromArgb(50, 148, 163, 184))) g.FillEllipse(ring, windowBox);
-              using (var pen = new Pen(Color.White, Math.Max(1.4f, 1.5f * scale))) {
-                float cx = windowBox.X + windowBox.Width / 2f, cy = windowBox.Y + windowBox.Height / 2f;
-                using (var phone = Round(new RectangleF(cx - S(4.5f), cy - S(7), S(9), S(14)), S(2))) g.DrawPath(pen, phone);
-                g.DrawLine(pen, cx - S(1.5f), cy + S(4.5f), cx + S(1.5f), cy + S(4.5f));
-              }
-              right = windowBox.X - S(6);
-            }
-            // The camera button: start a video call (a teammate picker, or a meeting on its own).
-            videoBox = Rectangle.Empty;
-            if (videoShown && ringing.Length == 0) {
-              videoBox = new Rectangle(right - S(26), S(12), S(26), S(26));
-              using (var ring = new SolidBrush(Color.FromArgb(50, 148, 163, 184))) g.FillEllipse(ring, videoBox);
-              using (var pen = new Pen(Color.White, Math.Max(1.4f, 1.5f * scale)) { LineJoin = LineJoin.Round }) {
-                float cx = videoBox.X + videoBox.Width / 2f, cy = videoBox.Y + videoBox.Height / 2f;
-                using (var body = Round(new RectangleF(cx - S(7), cy - S(4.5f), S(9.5f), S(9)), S(2))) g.DrawPath(pen, body);
-                g.DrawPolygon(pen, new[] { new PointF(cx + S(3.5f), cy - S(1.5f)), new PointF(cx + S(7), cy - S(4)), new PointF(cx + S(7), cy + S(4)), new PointF(cx + S(3.5f), cy + S(1.5f)) });
-              }
-              right = videoBox.X - S(6);
-            }
-            // The arrow that opens and closes the larger view.
-            arrowBox = new Rectangle(right - S(26), S(12), S(26), S(26));
-            using (var ring = new SolidBrush(Color.FromArgb(50, 148, 163, 184))) g.FillEllipse(ring, arrowBox);
-            using (var pen = new Pen(Color.White, Math.Max(1.5f, 1.6f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-              float cx = arrowBox.X + arrowBox.Width / 2f, cy = arrowBox.Y + arrowBox.Height / 2f, d = S(4);
-              if (Expanded) g.DrawLines(pen, new[] { new PointF(cx - d, cy + d / 2), new PointF(cx, cy - d / 2), new PointF(cx + d, cy + d / 2) });
-              else g.DrawLines(pen, new[] { new PointF(cx - d, cy - d / 2), new PointF(cx, cy + d / 2), new PointF(cx + d, cy - d / 2) });
+            right = videoBox.X - S(4);
+          }
+          // The arrow that opens and closes the larger view.
+          arrowBox = new Rectangle(right - S(28), oy + S(13), S(28), S(28));
+          IconButton(g, arrowBox, false);
+          using (var pen = new Pen(t.NavText, Math.Max(1.5f, 1.6f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+            float cx = arrowBox.X + arrowBox.Width / 2f, cy = arrowBox.Y + arrowBox.Height / 2f, d = F(4);
+            if (Expanded) g.DrawLines(pen, new[] { new PointF(cx - d, cy + d / 2), new PointF(cx, cy - d / 2), new PointF(cx + d, cy + d / 2) });
+            else g.DrawLines(pen, new[] { new PointF(cx - d, cy - d / 2), new PointF(cx, cy + d / 2), new PointF(cx + d, cy - d / 2) });
+          }
+          // ---- The name, the state and the version ----
+          int tx = ox + S(46), room = arrowBox.X - S(8) - tx;
+          g.DrawString(title, tf, navText, tx - S(1), oy + S(8));
+          // The mic level, a thin rounded bar after the name, while listening.
+          if (level >= 0) {
+            float lx = tx + g.MeasureString(title, tf).Width + S(4), ly = oy + S(17), lw = F(36), lh = F(4);
+            if (lx + lw < arrowBox.X - S(6)) {
+              using (var track = Round(new RectangleF(lx, ly, lw, lh), lh / 2)) using (var tb = new SolidBrush(Color.FromArgb(46, 255, 255, 255))) g.FillPath(tb, track);
+              float fw = Math.Max(lh, lw * Math.Min(100, level) / 100f);
+              if (level > 0) using (var fp = Round(new RectangleF(lx, ly, fw, lh), lh / 2)) using (var fb = new SolidBrush(dot)) g.FillPath(fb, fp);
             }
           }
-          Apply(bmp);
+          var statusSize = g.MeasureString(status, sf);
+          g.DrawString(status, sf, navDim, new RectangleF(tx, oy + S(29), room, S(19)), one);
+          if (Version.Length > 0 && statusSize.Width + S(40) < room)
+            using (var vb = new SolidBrush(Color.FromArgb(150, t.NavTextSecondary)))
+              g.DrawString(Version, sf, vb, new RectangleF(tx + statusSize.Width + S(2), oy + S(29), room - statusSize.Width - S(2), S(19)), one);
+          if (showInfo) {
+            using (var rule = new Pen(t.NavDivider, Math.Max(1, scale))) g.DrawLine(rule, ox + S(14), oy + head - S(1), bodyBox.Right - S(14), oy + head - S(1));
+            g.DrawString(info, sf, navDim, new RectangleF(ox + S(14), oy + head + S(1), bw - S(28), S(19)), one);
+          }
+
+          // ---- The larger view: the list on the working surface ----
+          links.Clear();
+          float y = oy + head + infoH + (rows.Count > 0 ? S(10) : 0);
+          if (rows.Count > 0)
+            using (var hf = Ltg.Font(Ltg.SizeLabel, true, scale))
+            using (var body = Ltg.Font(Ltg.SizeBody, false, scale))
+            using (var meta = Ltg.Font(Ltg.SizeMeta, false, scale))
+            using (var metaStrong = Ltg.Font(Ltg.SizeMeta, true, scale))
+            using (var headB = new SolidBrush(t.Heading))
+            using (var textB = new SolidBrush(t.Text))
+            using (var dimB = new SolidBrush(t.TextSecondary)) {
+              bool first = true;
+              int lx = ox + pad, rx = bodyBox.Right - pad;
+              foreach (var r in rows) {
+                float cy = y + r.H - S(13);
+                if (r.Kind == "head") {
+                  if (!first) using (var rule = new Pen(t.Divider, Math.Max(1, scale))) g.DrawLine(rule, lx, y + S(5), rx, y + S(5));
+                  g.DrawString(r.Text, hf, headB, new RectangleF(lx, cy - hf.GetHeight(g) / 2f, rx - lx, S(22)), one);
+                  first = false;
+                } else {
+                  int textRight = rx, textLeft = lx + S(18);
+                  if (r.Url.Length > 0) {
+                    // Join: a secondary button (a word, a border and a fill, so it reads without colour).
+                    var js = g.MeasureString("Join", metaStrong);
+                    var jb = new Rectangle(rx - (int)js.Width - S(20), (int)(cy - S(11)), (int)js.Width + S(20), S(22));
+                    bool on = hover == jb;
+                    using (var p = Round(jb, F(Ltg.RadiusControl - 2))) {
+                      using (var fb = new SolidBrush(on ? t.Hover : t.Subtle)) g.FillPath(fb, p);
+                      using (var bp = new Pen(on ? t.ControlStrong : t.Divider, Math.Max(1, scale))) g.DrawPath(bp, p);
+                    }
+                    using (var lb = new SolidBrush(t.Link)) g.DrawString("Join", metaStrong, lb, jb.X + (jb.Width - js.Width) / 2f, jb.Y + (jb.Height - js.Height) / 2f);
+                    links.Add(new KeyValuePair<Rectangle, string>(new Rectangle(jb.X - S(4), (int)y + S(1), jb.Width + S(8), r.H - S(2)), r.Url));
+                    textRight = jb.X - S(8);
+                  }
+                  if (r.Late) textRight = Badge(g, meta, "Late", "late", textRight, cy) - S(8);
+                  switch (r.Kind) {
+                    case "more":
+                      g.DrawString(r.Text, meta, dimB, new RectangleF(textLeft, cy - meta.GetHeight(g) / 2f, textRight - textLeft, S(20)), one);
+                      break;
+                    case "quiet":
+                      if (r.Text.StartsWith("All clear")) { Glyph(g, "ok", lx + S(6), cy); g.DrawString(r.Text, body, textB, new RectangleF(textLeft, cy - body.GetHeight(g) / 2f, textRight - textLeft, S(22)), one); }
+                      else g.DrawString(r.Text, body, dimB, new RectangleF(lx, cy - body.GetHeight(g) / 2f, textRight - lx, S(22)), one);
+                      break;
+                    case "meeting": {
+                      // The time in a fixed column (Now as an info badge), then the title.
+                      int col = textLeft - S(18);
+                      if (r.Extra == "Now") { int bx = Badge(g, meta, "Now", "info", col + S(56), cy); }
+                      else if (r.Extra.Length > 0) g.DrawString(r.Extra, meta, dimB, new RectangleF(col, cy - meta.GetHeight(g) / 2f, S(84), S(20)), one);
+                      int titleX = col + S(92);
+                      g.DrawString(r.Text, body, textB, new RectangleF(titleX, cy - body.GetHeight(g) / 2f, textRight - titleX, S(22)), one);
+                      break;
+                    }
+                    default: {
+                      int x = textLeft;
+                      Glyph(g, r.Tone == "todo" && r.Late ? "todo-late" : r.Tone, lx + S(6), cy);
+                      // A SmokeMonitor item: its severity as a tinted word first.
+                      if (r.Extra.Length > 0) {
+                        var es = g.MeasureString(r.Extra, metaStrong);
+                        var eb = new Rectangle(x, (int)(cy - S(10)), (int)es.Width + S(12), S(20));
+                        using (var p = Round(eb, F(Ltg.RadiusControl - 3))) using (var fb = new SolidBrush(ToneSurface(r.Tone))) g.FillPath(fb, p);
+                        using (var tb = new SolidBrush(ToneColor(r.Tone))) g.DrawString(r.Extra, metaStrong, tb, eb.X + S(6), cy - es.Height / 2f);
+                        x = eb.Right + S(8);
+                      }
+                      g.DrawString(r.Text, body, textB, new RectangleF(x, cy - body.GetHeight(g) / 2f, textRight - x, S(22)), one);
+                      break;
+                    }
+                  }
+                }
+                y += r.H;
+              }
+            }
+
+          // ---- The notice: a Banner (tone surface, a glyph and words), never colour alone ----
+          noticeBox = Rectangle.Empty;
+          if (notice.Length > 0) {
+            int top = oy + head + infoH + listH + (rows.Count > 0 ? 0 : S(10));
+            var box = new Rectangle(ox + S(10), top, bw - S(20), noticeH - S(10) - (rows.Count > 0 ? 0 : S(0)));
+            if (rows.Count > 0) box.Y -= S(2);
+            string tone;
+            switch (noticeKind) {
+              case "update": tone = "info"; break;
+              case "updating": tone = "warn"; break;
+              case "updated": tone = "ok"; break;
+              case "failed": case "alert": tone = "bad"; break;
+              case "meeting": tone = "info"; break;
+              default: tone = "neutral"; break;
+            }
+            bool clickable = noticeKind == "update" || noticeKind == "failed" || noticeKind == "meeting";
+            bool on = clickable && hover == box;
+            using (var p = Round(box, F(Ltg.RadiusControl))) {
+              using (var b = new SolidBrush(ToneSurface(tone))) g.FillPath(b, p);
+              if (on) using (var hb = new SolidBrush(Color.FromArgb(t.Dark ? 18 : 10, t.Dark ? 255 : 0, t.Dark ? 255 : 0, t.Dark ? 255 : 0))) g.FillPath(hb, p);
+              using (var bp = new Pen(Color.FromArgb(t.Dark ? 90 : 60, ToneColor(tone)), Math.Max(1, scale))) g.DrawPath(bp, p);
+            }
+            using (var nf = Ltg.Font(Ltg.SizeLabel, false, scale))
+            using (var nfs = Ltg.Font(Ltg.SizeLabel, true, scale)) {
+              float lineH = nf.GetHeight(g);
+              BannerGlyph(g, tone, box.X + S(18), box.Y + S(9) + lineH / 2f);
+              var textBox = new RectangleF(box.X + S(32), box.Y + S(9), box.Width - S(32) - (clickable ? S(26) : S(12)), box.Height - S(14));
+              // The words before the first ": " (SmokeMonitor, Update available) in the tone's colour, as the banner's title.
+              int colon = notice.IndexOf(": ");
+              string lead = colon > 0 && colon <= 24 ? notice.Substring(0, colon + 1) : "", rest = lead.Length > 0 ? notice.Substring(colon + 2) : notice;
+              var wrap = new StringFormat { Trimming = StringTrimming.EllipsisWord };
+              using (var tb = new SolidBrush(ToneColor(tone)))
+              using (var xb = new SolidBrush(t.Text)) {
+                if (lead.Length > 0) {
+                  // The title on the first line, then the rest after it (wrapping under it).
+                  var ls = g.MeasureString(lead + " ", nfs, new PointF(0, 0), StringFormat.GenericTypographic);
+                  g.DrawString(lead, nfs, tb, textBox.X, textBox.Y);
+                  float indent = ls.Width + F(4);
+                  // The first line's remainder beside the title; any further lines under it.
+                  string firstPart = FitWords(g, rest, nf, textBox.Width - indent);
+                  g.DrawString(firstPart, nf, xb, new RectangleF(textBox.X + indent, textBox.Y, textBox.Width - indent, lineH + 2), new StringFormat { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter });
+                  string more = rest.Substring(Math.Min(rest.Length, firstPart.Length)).Trim();
+                  if (more.Length > 0) g.DrawString(more, nf, xb, new RectangleF(textBox.X, textBox.Y + lineH, textBox.Width, textBox.Height - lineH + 2), wrap);
+                } else g.DrawString(notice, nf, xb, new RectangleF(textBox.X, textBox.Y, textBox.Width, textBox.Height + 2), wrap);
+              }
+              if (clickable)
+                using (var pen = new Pen(ToneColor(tone), Math.Max(1.5f, 1.6f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+                  float cx = box.Right - S(14), cy = box.Y + box.Height / 2f, d = F(3.5f);
+                  g.DrawLines(pen, new[] { new PointF(cx - d / 2, cy - d), new PointF(cx + d / 2, cy), new PointF(cx - d / 2, cy + d) });
+                }
+            }
+            if (clickable) noticeBox = box;
+          }
+        }
+        Apply(bmp);
+      }
+    }
+
+    // How many lines the banner's words take at this width, laid out as the banner draws them.
+    int NoticeLines(Graphics g, Font nf, Font nfs, float width) {
+      int colon = notice.IndexOf(": ");
+      string lead = colon > 0 && colon <= 24 ? notice.Substring(0, colon + 1) : "", rest = lead.Length > 0 ? notice.Substring(colon + 2) : notice;
+      float lineH = nf.GetHeight(g);
+      if (lead.Length == 0) return Math.Max(1, (int)Math.Ceiling(g.MeasureString(notice, nf, (int)width).Height / lineH - 0.25f));
+      float indent = g.MeasureString(lead + " ", nfs, new PointF(0, 0), StringFormat.GenericTypographic).Width + F(4);
+      string first = FitWords(g, rest, nf, width - indent);
+      string more = rest.Substring(Math.Min(rest.Length, first.Length)).Trim();
+      return 1 + (more.Length == 0 ? 0 : Math.Max(1, (int)Math.Ceiling(g.MeasureString(more, nf, (int)width).Height / lineH - 0.25f)));
+    }
+
+    // The words of `text` that fit on one line `width` wide (whole words; at least one).
+    static string FitWords(Graphics g, string text, Font f, float width) {
+      var words = text.Split(' ');
+      string fit = "";
+      for (int i = 0; i < words.Length; i++) {
+        string next = fit.Length == 0 ? words[i] : fit + " " + words[i];
+        if (g.MeasureString(next, f).Width > width && fit.Length > 0) break;
+        fit = next;
+      }
+      return fit;
+    }
+
+    // The banner's glyph (ToneGlyph): a circle with a tick, a triangle with "!", a circle with "!", a circle with "i".
+    void BannerGlyph(Graphics g, string tone, float cx, float cy) {
+      float r = F(8);
+      Color c = ToneColor(tone), on = ToneSurface(tone);
+      using (var b = new SolidBrush(c))
+      using (var mark = new Pen(on, Math.Max(1.6f, 1.8f * scale)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+        if (tone == "warn") {
+          using (var tri = new GraphicsPath()) {
+            tri.AddPolygon(new[] { new PointF(cx, cy - r), new PointF(cx + r * 1.05f, cy + r * 0.85f), new PointF(cx - r * 1.05f, cy + r * 0.85f) });
+            g.FillPath(b, tri);
+          }
+          g.DrawLine(mark, cx, cy - r * 0.35f, cx, cy + r * 0.2f); g.DrawLine(mark, cx, cy + r * 0.52f, cx, cy + r * 0.55f);
+          return;
+        }
+        g.FillEllipse(b, cx - r, cy - r, 2 * r, 2 * r);
+        switch (tone) {
+          case "ok": g.DrawLines(mark, new[] { new PointF(cx - r * 0.45f, cy), new PointF(cx - r * 0.1f, cy + r * 0.35f), new PointF(cx + r * 0.45f, cy - r * 0.35f) }); break;
+          case "bad": g.DrawLine(mark, cx, cy - r * 0.5f, cx, cy + r * 0.1f); g.DrawLine(mark, cx, cy + r * 0.45f, cx, cy + r * 0.48f); break;
+          case "info": g.DrawLine(mark, cx, cy - r * 0.1f, cx, cy + r * 0.5f); g.DrawLine(mark, cx, cy - r * 0.48f, cx, cy - r * 0.45f); break;
+          default: using (var d = new SolidBrush(on)) g.FillEllipse(d, cx - r * 0.25f, cy - r * 0.25f, r * 0.5f, r * 0.5f); break;
         }
       }
     }
 
     static GraphicsPath Round(RectangleF r, float radius) {
-      var p = new GraphicsPath(); float d = radius * 2;
+      var p = new GraphicsPath(); float d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
       p.AddArc(r.X, r.Y, d, d, 180, 90); p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
       p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90); p.AddArc(r.X, r.Bottom - d, d, d, 90, 90); p.CloseFigure();
       return p;
     }
+    static GraphicsPath Round(Rectangle r, float radius) { return Round(new RectangleF(r.X, r.Y, r.Width, r.Height), radius); }
 
-    /// <summary>The last picture drawn (for the self-test).</summary>
+    /// <summary>The last picture drawn (for the self-test and -Preview).</summary>
     public Bitmap Last;
     void Apply(Bitmap bmp) {
       if (Last != null) Last.Dispose();
@@ -401,6 +829,7 @@ namespace WakeUi {
     }
 
     protected override void OnMouseDown(MouseEventArgs e) {
+      if (!bodyBox.Contains(e.Location)) return;  // the shadow
       if (e.Button == MouseButtons.Right) { Clicks.Enqueue("menu"); return; }
       if (e.Button != MouseButtons.Left) return;
       down = true; dragging = false; downAt = e.Location;
@@ -418,10 +847,27 @@ namespace WakeUi {
       if (actionBox.Contains(p)) return action == "Stop" ? "End the conversation" : action == "Hang up" ? "Hang up: leave the meeting (its window closes)" : "Talk to Smokey";
       return "";
     }
+    // The button under the pointer, drawn a shade lighter.
+    Rectangle HoverAt(Point p) {
+      foreach (var b in new[] { answerBox, declineBox, micBox, windowBox, closeBox, videoBox, arrowBox, actionBox, noticeBox }) if (!b.IsEmpty && b.Contains(p)) return b;
+      foreach (var l in links) if (l.Key.Contains(p)) {
+        // The Join button itself (the drawn one sits inside the wider hit box).
+        return new Rectangle(l.Key.X + S(4), l.Key.Y + (l.Key.Height - S(22)) / 2, l.Key.Width - S(8), S(22));
+      }
+      return Rectangle.Empty;
+    }
     protected override void OnMouseMove(MouseEventArgs e) {
-      if (!down) { var t = TipAt(e.Location); if (t != tipText) { tipText = t; tip.SetToolTip(this, t); } return; }
+      if (!down) {
+        var t2 = TipAt(e.Location); if (t2 != tipText) { tipText = t2; tip.SetToolTip(this, t2); }
+        var hv = HoverAt(e.Location); if (hv != hover) { hover = hv; Render(); }
+        return;
+      }
       if (!dragging && Math.Abs(e.X - downAt.X) + Math.Abs(e.Y - downAt.Y) > S(4)) dragging = true;
       if (dragging) { Left += e.X - downAt.X; Top += e.Y - downAt.Y; }
+    }
+    protected override void OnMouseLeave(EventArgs e) {
+      base.OnMouseLeave(e);
+      if (!hover.IsEmpty) { hover = Rectangle.Empty; Render(); }
     }
     protected override void OnMouseUp(MouseEventArgs e) {
       if (e.Button != MouseButtons.Left || !down) return;
@@ -445,7 +891,7 @@ namespace WakeUi {
       return null;
     }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
-      if (e.Button == MouseButtons.Left && !mini && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location) && !windowBox.Contains(e.Location) && !answerBox.Contains(e.Location) && !declineBox.Contains(e.Location) && !videoBox.Contains(e.Location)) Clicks.Enqueue("activity");
+      if (e.Button == MouseButtons.Left && !mini && bodyBox.Contains(e.Location) && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location) && !windowBox.Contains(e.Location) && !answerBox.Contains(e.Location) && !declineBox.Contains(e.Location) && !videoBox.Contains(e.Location)) Clicks.Enqueue("activity");
     }
   }
 

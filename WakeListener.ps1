@@ -19,10 +19,11 @@
 #
 # Run it: double-click "Start wake listener.cmd". Quit from the tray icon.
 # Check it without a microphone: WakeListener.ps1 -Test
+# See the floating button with sample items (nothing else starts): WakeListener.ps1 -Preview [-Theme light|dark] [-Save file.png]
 
-param([switch]$Test)
+param([switch]$Test, [switch]$Preview, [string]$Theme = "", [string]$Save = "")
 
-$Version = "6.18.3"
+$Version = "6.19.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -411,6 +412,44 @@ function Get-MicStep([bool]$muted, [bool]$callOn) {
   if ($muted -and -not $callOn) { return "unmute" } else { return "none" }
 }
 
+# The floating button with sample items (for -Preview, and drawn once by -Test): the larger view with each kind of
+# row (High, Due today with Late, meetings with Join, SmokeMonitor) and a SmokeMonitor banner. Returns the button.
+function New-SamplePill([string]$theme, [bool]$expanded) {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  if (-not ("WakeUi.Pill" -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot "WakeUi.cs") -ReferencedAssemblies System.Windows.Forms, System.Drawing, System.Speech }
+  $p = New-Object WakeUi.Pill
+  $p.Version = $Version; $p.Theme = $theme; $p.Expanded = $expanded
+  $details = @("#High priority (2)", "Send the Knox SOW (late)", "Call about Sambo's Nuts",
+    "#Due today (7, 3 late)", "Review TRAMS budget (late)", "Farragut invoice follow-up (late)", "Update Smokey onboarding doc (late)", "Book the Chamber table", "...and 3 more",
+    "#Meetings in the next 24 hours (3)", "Now  Standup`thttps://teams.microsoft.com/l/meetup-join/1", "11:30 AM  Farragut Mayor`thttps://teams.microsoft.com/l/meetup-join/2", "Wed 7:30 AM  Chamber Breakfast",
+    "#SmokeMonitor (2 open)", "Major: Sandbox server containers since 9:12 AM (HTTP 503)", "Minor: App 1 since 8:40 AM") -join "`n"
+  $p.SetVideo($true)
+  $p.SetNotice("SmokeMonitor: Sandbox server containers is down (Major) since 9:12 AM", "alert")
+  $p.Display("Sleeping", [WakeUi.Ltg]::StateOk, ("High: Send the Knox SOW (late) (+1) " + [char]0xB7 + " 7 due today (3 late)"), "Start", 40, $details, "circle")
+  return $p
+}
+
+if ($Preview) {
+  Add-Type -Namespace WakeListenerPreview -Name Native -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();'
+  [void][WakeListenerPreview.Native]::SetProcessDPIAware()
+  $p = New-SamplePill $Theme $true
+  if ($Save) {
+    $p.Location = New-Object System.Drawing.Point(-8000, -8000); $p.Render()
+    $p.Last.Save($Save, [System.Drawing.Imaging.ImageFormat]::Png); "Saved $Save"; exit 0
+  }
+  $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+  $p.Show(); $p.Render()
+  $p.Location = New-Object System.Drawing.Point(($area.Right - $p.Width - 24), ($area.Bottom - $p.Height - 24)); $p.Render()
+  "Preview: the floating button with sample items. Its x closes it. (Clicks are only printed here.)"
+  $c = $null
+  while ($p.Visible) {
+    [System.Windows.Forms.Application]::DoEvents()
+    while ($p.Clicks.TryDequeue([ref]$c)) { "click: $c"; if ($c -eq "hide") { $p.Hide() } }
+    Start-Sleep -Milliseconds 30
+  }
+  exit 0
+}
+
 if ($Test) {
   # The window's words for updates and SmokeMonitor (no engine needed).
   $ok = $true
@@ -617,6 +656,14 @@ if ($Test) {
   $e.Stop()
   if ($first -like "ready|*") { "listening: opened " + $first.Substring(6) }
   else { "listening: " + $(if ($first) { $first } else { "no answer in 15 seconds" }) + $(if (-not $mic) { " (expected: no microphone here)" } else { "   <-- WRONG" }); if ($mic) { $ok = $false } }
+  # The floating button draws in both themes, collapsed and larger.
+  try {
+    foreach ($th in @("light", "dark")) { foreach ($big in @($false, $true)) {
+      $sp = New-SamplePill $th $big; $sp.Location = New-Object System.Drawing.Point(-8000, -8000); $sp.Render()
+      "{0,-8} pill: {1}, {2} ({3}x{4})" -f "ok", $th, $(if ($big) { "larger view" } else { "small" }), $sp.Last.Width, $sp.Last.Height
+      $sp.Dispose()
+    } }
+  } catch { "pill: " + $_.Exception.Message + "   <-- WRONG"; $ok = $false }
   if ($ok) { exit 0 } else { exit 1 }
 }
 
@@ -900,17 +947,18 @@ $script:activity = New-Object WakeUi.Activity("Wake listener " + $Version)
 # chose from "Show on the button": to-dos due today, Kitchen orders, the next
 # meeting, the last talk with Smokey (read from Project Check-in with your key).
 $GlanceUrl = ($Url -replace "/assistant.*$", "") + "/api/teams/messages/intake/summary"
+# The state's colours are the design system's status tones (WakeUi.Ltg), always with a word and a shape.
 $script:pillColors = @{
-  listening = [System.Drawing.Color]::FromArgb(74, 222, 128); open = [System.Drawing.Color]::FromArgb(96, 165, 250); connecting = [System.Drawing.Color]::FromArgb(147, 197, 253)
-  paused = [System.Drawing.Color]::FromArgb(148, 163, 184); setup = [System.Drawing.Color]::FromArgb(251, 191, 36)
-  problem = [System.Drawing.Color]::FromArgb(248, 113, 113)
+  listening = [WakeUi.Ltg]::StateOk; open = [WakeUi.Ltg]::StateInfo; connecting = [WakeUi.Ltg]::StateInfo
+  paused = [WakeUi.Ltg]::StateNeutral; setup = [WakeUi.Ltg]::StateWarn
+  problem = [WakeUi.Ltg]::StateBad
 }
 $pill = New-Object WakeUi.Pill
 $pill.Expanded = ((Get-Setting "expanded") -eq "1")
 $script:pillShapes = @{ listening = "circle"; open = "oncall"; connecting = "ring"; paused = "pause"; setup = "ring"; problem = "warning"; updating = "updating" }
 $script:pillColors.updating = $script:pillColors.setup
 $script:pillShapes.muted = "muted"; $script:pillColors.muted = $script:pillColors.setup
-$script:pillShapes.ringing = "ringing"; $script:pillColors.ringing = [System.Drawing.Color]::FromArgb(74, 222, 128)
+$script:pillShapes.ringing = "ringing"; $script:pillColors.ringing = [WakeUi.Ltg]::StateOk
 $script:pillShapes.meeting = "oncall"; $script:pillColors.meeting = $script:pillColors.open
 $pill.Version = $Version
 $pill.Display("Starting", $script:pillColors.setup, "", "", -1, "", "ring")

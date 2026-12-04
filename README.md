@@ -26,6 +26,8 @@ Since 6.5 it listens in **two stages, the way smart speakers do**. A small keywo
 - **Smokey's window** (since 6.11) is the **Ask chat**, phone-sized (about 400 x 820) at the right above the floating button, with **Talk here** already on: what he sends while talking (links, findings, files) appears in the same thread as he speaks, with the call's controls in the box (status, time left, Mute, End discussion, the mic level). It stays **on top** of other windows (untick "Keep Smokey's window on top" on the menu), and it remembers where you put it and its size. Its title bar: **maximise** for the full app (the sidebar comes back, the call goes on), restore for phone-sized again, **minimise** to go back to just the floating button (the call goes on). During a call the floating button has a **window button** (a phone shape) beside the microphone that shows it or tucks it away; a click on the button itself does the same. (Closing his window with its X still ends the conversation.) "Hide Smokey's window while he talks" on the menu brings back the old way: just the floating button while he talks;
 - **double-click** it for the activity window, **drag** it anywhere (it remembers where), **right-click** it for the menu.
 
+**It looks like a Limestone product** (since 6.19): the button and its larger view follow the Limestone design system. The header is the navy navigation gradient (as the sidebar is drawn), the list sits on the white working surface, and the one orange is **Start**. Section headings are in sentence case ("Due today · 7 · 3 late"); late to-dos carry a **Late** badge instead of "(late)"; meetings show their time in a column (**Now** as a badge) with a **Join** button; SmokeMonitor items lead with their severity (**Major**, **Minor**) and a shape. Notices (updates, a meeting that's on, a SmokeMonitor incident) are a banner with a symbol and words, not a red slab. It has rounded corners and a soft shadow, uses Segoe UI Variable (Windows 11) or Segoe UI at the system's type sizes, and follows Windows' light or dark app setting (dark is the system's Dusk Neutral). Every button and link is where it was and does what it did; a click is still the only way to answer a call. See it with sample items: `WakeListener.ps1 -Preview` (add `-Theme light` or `-Theme dark`, or `-Save file.png` for a picture).
+
 The **activity window** (what it's doing, with a live mic meter) is hidden until you double-click Floating Smokey or choose it from the menu. Closing it only hides it; the listener keeps running.
 
 It also runs as a **tray icon** by the clock. Hover it to see the microphone and the last time it opened. Right-click it (or the floating button) to:
@@ -83,6 +85,8 @@ Quit from the tray and start it again after a change.
 ```
 powershell -ExecutionPolicy Bypass -File WakeListener.ps1 -Test
 ```
+
+It also draws the floating button in both themes, small and larger. To look at it, `-Preview` shows it on screen with sample items (nothing else starts; its x closes it).
 
 Windows' own voices say "hey Smokey" and "hey Tyrone" at different speeds, some over loud music, and other things that come close ("we drove through the Smoky Mountains", "Smokey is the Tennessee mascot", "the smoke detector is beeping", "hey Mikey", "Tyrone called about the permit", "my brother Tyrone", "hey there Ron", "hey Tony", "high tone"). Each recording goes through the engine the way the microphone's sound does: the phrase must open, the others mustn't. The engine has to be set up first, by starting the listener once.
 
