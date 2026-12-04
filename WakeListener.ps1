@@ -24,7 +24,7 @@
 
 param([switch]$Test, [switch]$Preview, [switch]$Picker, [string]$Theme = "", [string]$Save = "")
 
-$Version = "6.22.1"
+$Version = "6.23.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -243,7 +243,14 @@ function Get-PhoneBounds([string]$saved, $area, [double]$scale, [int]$above) {
 # The larger view's meetings: every one in the next 24 hours, else the next 3, as Project Check-in sends them
 # (an older one sends only the next). One line each: when, then the title; a join link goes after a tab, which the
 # button draws as a "Join" you can click.
-function Get-MeetingLines($meetings, $next, [datetime]$now) {
+# 6.23: where a row in the larger view goes on a click: a page of Project Check-in (a path like /records/abc), or a
+# meeting's own Outlook link. Anything else opens nothing. Older Project Check-in sends no paths: the rows just don't click.
+function Get-RowLink([string]$site, [string]$path, [string]$link = "") {
+  if ($link -match '^https://(outlook\.office(365)?\.com|outlook\.live\.com)/\S+$') { return $link }
+  if ($site -match '^https://[^/\s]+$' -and $path -match '^/[A-Za-z0-9/_\-]{1,200}$') { return $site + $path }
+  return ""
+}
+function Get-MeetingLines($meetings, $next, [datetime]$now, [string]$site = "") {
   $list = @($meetings | Where-Object { $_ })
   if (-not $list.Count -and $next) { $list = @($next) }
   if (-not $list.Count) { return @("#Meetings", "Nothing else on your calendar.") }
@@ -253,7 +260,10 @@ function Get-MeetingLines($meetings, $next, [datetime]$now) {
     $s = [datetime]$m.start
     $when = if ($s -le $now) { "Now" } elseif ($s.Date -eq $now.Date) { $s.ToString("h:mm tt") } else { $s.ToString("ddd h:mm tt") }
     $line = $when + "  " + ([string]$m.subject -replace "\s+", " ").Trim()
-    if ([string]$m.joinUrl -match '^https://\S+$') { $line += "`t" + $m.joinUrl }
+    $join = if ([string]$m.joinUrl -match '^https://\S+$') { [string]$m.joinUrl } else { "" }
+    $open = Get-RowLink $site ([string]$m.path) ([string]$m.link)
+    if ($join -or $open) { $line += "`t" + $join }
+    if ($open) { $line += "`t" + $open }
     $out += $line
   }
   return $out
@@ -278,10 +288,16 @@ function Get-HighWord($high) {
   return $word
 }
 # The larger view's first section: each High to-do, "(late)" where it is. Nothing when there are none.
-function Get-HighLines($high) {
+function Get-TodoLine($t, [string]$site) {
+  $line = ([string]$t.title -replace "\s+", " ").Trim() + $(if ($t.overdue) { " (late)" } else { "" })
+  $open = Get-RowLink $site ([string]$t.path)
+  if ($open) { $line += "`t`t" + $open }
+  return $line
+}
+function Get-HighLines($high, [string]$site = "") {
   $list = @($high | Where-Object { $_ })
   if (-not $list.Count) { return @() }
-  return @("#High priority ($($list.Count))") + @($list | ForEach-Object { ([string]$_.title -replace "\s+", " ").Trim() + $(if ($_.overdue) { " (late)" } else { "" }) })
+  return @("#High priority ($($list.Count))") + @($list | ForEach-Object { Get-TodoLine $_ $site })
 }
 
 # The floating button's form: "full"; "mini" when hidden while a call is on (a small chip stays, the way back, with
@@ -642,6 +658,12 @@ if ($Test) {
   $cases += ,@("high: none, nothing said", (Get-HighWord @()), "")
   $cases += ,@("high: an older Project Check-in sends none", (Get-HighWord $null), "")
   $cases += ,@("high: the larger view", ((Get-HighLines $high) -join "|"), "#High priority (2)|Send the Knox SOW (late)|Call about Sambo's Nuts")
+  $site = "https://project-checkin.dev.limestonetg.com"
+  $cases += ,@("click: a to-do opens its page", (Get-TodoLine ([pscustomobject]@{ id = "r1"; title = "Find credit card processor"; overdue = $true; path = "/records/r1" }) $site), "Find credit card processor (late)`t`t$site/records/r1")
+  $cases += ,@("click: an older Project Check-in, no link", (Get-TodoLine ([pscustomobject]@{ title = "Call about Sambo's Nuts"; overdue = $false }) $site), "Call about Sambo's Nuts")
+  $cases += ,@("click: a strange path opens nothing", "[$(Get-RowLink $site '//evil.example/x')][$(Get-RowLink $site '/records/a b')][$(Get-RowLink $site 'https://evil.example')]", "[][][]")
+  $cases += ,@("click: a meeting opens in Outlook, else the calendar", "$(Get-RowLink $site '/calendar' 'https://outlook.office365.com/owa/?itemid=AAMk') $(Get-RowLink $site '/calendar' 'https://evil.example/owa')", "https://outlook.office365.com/owa/?itemid=AAMk $site/calendar")
+  $cases += ,@("click: a meeting row keeps Join", ((Get-MeetingLines @([pscustomobject]@{ subject = "Standup"; start = $at.AddMinutes(-5).ToString("o"); end = $at.AddMinutes(25).ToString("o"); joinUrl = "https://teams.microsoft.com/l/1"; path = "/calendar" }) $null $at $site) -join "|"), "#Meetings in the next 24 hours (1)|Now  Standup`thttps://teams.microsoft.com/l/1`t$site/calendar")
   $cases += ,@("high: the larger view, none", ((Get-HighLines @()) -join "|"), "")
   foreach ($c in $cases) {
     $good = $c[1] -ceq $c[2]
@@ -1383,6 +1405,17 @@ function Stop-Meeting {
 }
 # The meeting, in its own app window (larger than Smokey's phone-sized one). Its title starts "On a call · Assistant",
 # so the listener treats it as a call: the phrase is ignored and the button shows In a meeting.
+# A to-do, the To-do page or the calendar from the larger view (6.23): a Project Check-in page opens the way the
+# listener opens Project Check-in (its own app window with edge-app or chrome-app, else the browser); a meeting's
+# Outlook link opens in the browser.
+function Open-Item([string]$u) {
+  $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+  $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+  if ($u.StartsWith($Site + "/") -and $Browser -eq "edge-app" -and $edge) { Start-Process $edge "--app=$u" }
+  elseif ($u.StartsWith($Site + "/") -and $Browser -eq "chrome-app" -and $chrome) { Start-Process $chrome "--app=$u" }
+  else { Start-Process $u }
+  Say ("Opened " + $(if ($u.StartsWith($Site + "/")) { $u.Substring($Site.Length) } else { "the meeting in Outlook" }) + ".") DarkGray
+}
 function Open-Meeting([string]$u, [bool]$auto = $false, [bool]$space = $false) {
   if (-not (Test-MeetingUrl $u $Site)) { Say "That call's meeting link didn't look right, so it wasn't opened." DarkYellow; return }
   $u = Add-MeetingDevice $u (Get-DeviceName) $auto
@@ -1439,18 +1472,18 @@ function Get-GlanceDetails {
     $why = if ($script:glanceProblem) { $script:glanceProblem } else { "Reading your day..." }
     return "#Your day`n" + $why
   }
-  $g = $script:glance; $out = @(Get-HighLines $g.high)
+  $g = $script:glance; $out = @(Get-HighLines $g.high $Site)
   if ($shown -contains "due") {
     $out += "#Due today (" + $g.dueToday + $(if ($g.overdue) { ", $($g.overdue) late" } else { "" }) + ")"
-    if ($g.today -and @($g.today).Count) { foreach ($t in @($g.today)) { $out += ($t.title + $(if ($t.overdue) { " (late)" } else { "" })) } } else { $out += "Nothing due today." }
-    if ($g.dueToday -gt @($g.today).Count) { $out += ("...and " + ($g.dueToday - @($g.today).Count) + " more") }
+    if ($g.today -and @($g.today).Count) { foreach ($t in @($g.today)) { $out += (Get-TodoLine $t $Site) } } else { $out += "Nothing due today." }
+    if ($g.dueToday -gt @($g.today).Count) { $more = Get-RowLink $Site ([string]$g.todayPath); $out += ("...and " + ($g.dueToday - @($g.today).Count) + " more" + $(if ($more) { "`t`t" + $more } else { "" })) }
   }
   if ($shown -contains "kitchen") {
     $out += "#Kitchen ($($g.kitchen))"
     if ($g.kitchenOrders -and @($g.kitchenOrders).Count) { $out += @($g.kitchenOrders) } else { $out += "No orders waiting." }
   }
   if ($shown -contains "next") {
-    $out += Get-MeetingLines $g.meetings $g.nextMeeting (Get-Date)
+    $out += Get-MeetingLines $g.meetings $g.nextMeeting (Get-Date) $Site
   }
   if ($shown -contains "last") {
     $out += "#Last talk with Smokey"
@@ -1530,6 +1563,7 @@ function Step-Pill {
       "menu" { $script:tray.ContextMenu.Show($pill, $pill.PointToClient([System.Windows.Forms.Cursor]::Position)) }
       "moved|*" { Set-Setting "button" $click.Substring(6) }
       "open|*" { $u = $click.Substring(5); if ($u -match '^https://\S+$') { Start-Process $u } }
+      "item|*" { $u = $click.Substring(5); if ($u -and $u -eq (Get-RowLink $Site ($u.Substring([Math]::Min($u.Length, $Site.Length))) $u)) { Open-Item $u } }
       "expanded|*" { Set-Setting "expanded" $click.Substring(9); $script:glanceAt = [datetime]::MinValue }
       "notice" {
         if ($script:updateState -in @("available", "failed")) { $script:updateNow = $true }

@@ -158,6 +158,9 @@ namespace WakeUi {
     float scale = 1f;
     // The larger view's links (a line "words<tab>https://..." shows the words and a "Join" to click).
     readonly List<KeyValuePair<Rectangle, string>> links = new List<KeyValuePair<Rectangle, string>>();
+    // 6.23: a line "words<tab>join<tab>https://..." (join may be empty) opens that to-do, list or meeting on a click
+    // anywhere on its row: a hand pointer and a lighter row show it can be clicked.
+    readonly List<KeyValuePair<Rectangle, string>> rowLinks = new List<KeyValuePair<Rectangle, string>>();
     Rectangle answerBox = Rectangle.Empty, declineBox = Rectangle.Empty, videoBox = Rectangle.Empty;
     string ringing = "";
     bool videoShown;
@@ -387,7 +390,7 @@ namespace WakeUi {
 
     // ---- The larger view's rows ----
 
-    class Row { public string Kind = "", Text = "", Extra = "", Url = "", Tone = ""; public bool Late; public int H; }
+    class Row { public string Kind = "", Text = "", Extra = "", Url = "", Open = "", Tone = ""; public bool Late; public int H; }
     static readonly string[] Quiet = { "Nothing", "No orders", "None yet", "Checking", "Reading your day", "Choose what to show", "All clear" };
 
     // Each line of the details as a row: a heading in sentence case ("Due today · 7 · 3 late"), a to-do with a
@@ -408,9 +411,10 @@ namespace WakeUi {
           r.Kind = "head"; r.Text = h; r.H = rows.Count == 0 ? S(28) : S(35);
           rows.Add(r); continue;
         }
-        int tab = raw.IndexOf('\t');
-        string text = tab < 0 ? raw : raw.Substring(0, tab), url = tab < 0 ? "" : raw.Substring(tab + 1).Trim();
+        var parts = raw.Split('\t');
+        string text = parts[0], url = parts.Length > 1 ? parts[1].Trim() : "", openUrl = parts.Length > 2 ? parts[2].Trim() : "";
         r.Url = url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? url : "";
+        r.Open = openUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ? openUrl : "";
         r.H = S(25); r.Kind = "item";
         if (text.EndsWith(" (late)")) { r.Late = true; text = text.Substring(0, text.Length - 7); }
         bool quiet = false;
@@ -639,7 +643,7 @@ namespace WakeUi {
           }
 
           // ---- The larger view: the list on the working surface ----
-          links.Clear();
+          links.Clear(); rowLinks.Clear();
           float y = oy + head + infoH + (rows.Count > 0 ? S(10) : 0);
           if (rows.Count > 0)
             using (var hf = Ltg.Font(Ltg.SizeLabel, true, scale))
@@ -659,6 +663,11 @@ namespace WakeUi {
                   first = false;
                 } else {
                   int textRight = rx, textLeft = lx + S(18);
+                  if (r.Open.Length > 0) {
+                    var rb = new Rectangle(lx - S(6), (int)y + S(1), rx - lx + S(12), r.H - S(2));
+                    if (hover == rb) using (var p = Round(rb, F(Ltg.RadiusControl - 2))) using (var fb = new SolidBrush(t.Hover)) g.FillPath(fb, p);
+                    rowLinks.Add(new KeyValuePair<Rectangle, string>(rb, r.Open));
+                  }
                   if (r.Url.Length > 0) {
                     // Join: a secondary button (a word, a border and a fill, so it reads without colour).
                     var js = g.MeasureString("Join", metaStrong);
@@ -860,6 +869,7 @@ namespace WakeUi {
       if (closeBox.Contains(p)) return "Hide the floating button (bring it back from the tray icon)";
       if (videoBox.Contains(p)) return "Start a video call: pick teammates, or a new meeting";
       if (arrowBox.Contains(p)) return Expanded ? "Smaller view" : "Larger view";
+      if (Expanded && LinkAt(p) == null && RowLinkAt(p) != null) return RowLinkAt(p).IndexOf("outlook.", StringComparison.OrdinalIgnoreCase) >= 0 ? "Open this meeting in Outlook" : "Open in Project Check-in";
       if (actionBox.Contains(p)) return action == "Stop" ? "End the conversation" : action == "Hang up" ? "Hang up: leave the meeting (its window closes)" : "Talk to Smokey";
       return "";
     }
@@ -870,12 +880,13 @@ namespace WakeUi {
         // The Join button itself (the drawn one sits inside the wider hit box).
         return new Rectangle(l.Key.X + S(4), l.Key.Y + (l.Key.Height - S(22)) / 2, l.Key.Width - S(8), S(22));
       }
+      if (Expanded) foreach (var l in rowLinks) if (l.Key.Contains(p)) return l.Key;
       return Rectangle.Empty;
     }
     protected override void OnMouseMove(MouseEventArgs e) {
       if (!down) {
         var t2 = TipAt(e.Location); if (t2 != tipText) { tipText = t2; tip.SetToolTip(this, t2); }
-        var hv = HoverAt(e.Location); if (hv != hover) { hover = hv; Render(); }
+        var hv = HoverAt(e.Location); if (hv != hover) { hover = hv; Cursor = hv.IsEmpty ? Cursors.Default : Cursors.Hand; Render(); }
         return;
       }
       if (!dragging && Math.Abs(e.X - downAt.X) + Math.Abs(e.Y - downAt.Y) > S(4)) dragging = true;
@@ -883,7 +894,7 @@ namespace WakeUi {
     }
     protected override void OnMouseLeave(EventArgs e) {
       base.OnMouseLeave(e);
-      if (!hover.IsEmpty) { hover = Rectangle.Empty; Render(); }
+      if (!hover.IsEmpty) { hover = Rectangle.Empty; Cursor = Cursors.Default; Render(); }
     }
     protected override void OnMouseUp(MouseEventArgs e) {
       if (e.Button != MouseButtons.Left || !down) return;
@@ -899,6 +910,7 @@ namespace WakeUi {
       else if (actionBox.Contains(e.Location)) Clicks.Enqueue(action == "Stop" ? "stop" : action == "Hang up" ? "hangup" : "start");
       else if (noticeBox.Contains(e.Location)) Clicks.Enqueue("notice");
       else if (Expanded && LinkAt(e.Location) != null) Clicks.Enqueue("open|" + LinkAt(e.Location));
+      else if (Expanded && RowLinkAt(e.Location) != null) Clicks.Enqueue("item|" + RowLinkAt(e.Location));
       else if (arrowBox.Contains(e.Location)) { Expanded = !Expanded; Clicks.Enqueue("expanded|" + (Expanded ? "1" : "0")); Render(); }
       else Clicks.Enqueue("front");
     }
@@ -906,8 +918,12 @@ namespace WakeUi {
       foreach (var l in links) if (l.Key.Contains(p)) return l.Value;
       return null;
     }
+    string RowLinkAt(Point p) {
+      foreach (var l in rowLinks) if (l.Key.Contains(p)) return l.Value;
+      return null;
+    }
     protected override void OnMouseDoubleClick(MouseEventArgs e) {
-      if (e.Button == MouseButtons.Left && !mini && bodyBox.Contains(e.Location) && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location) && !windowBox.Contains(e.Location) && !answerBox.Contains(e.Location) && !declineBox.Contains(e.Location) && !videoBox.Contains(e.Location)) Clicks.Enqueue("activity");
+      if (e.Button == MouseButtons.Left && !mini && bodyBox.Contains(e.Location) && !(Expanded && RowLinkAt(e.Location) != null) && !actionBox.Contains(e.Location) && !arrowBox.Contains(e.Location) && !noticeBox.Contains(e.Location) && !micBox.Contains(e.Location) && !closeBox.Contains(e.Location) && !windowBox.Contains(e.Location) && !answerBox.Contains(e.Location) && !declineBox.Contains(e.Location) && !videoBox.Contains(e.Location)) Clicks.Enqueue("activity");
     }
   }
 
