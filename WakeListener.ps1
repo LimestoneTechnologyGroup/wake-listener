@@ -24,7 +24,7 @@
 
 param([switch]$Test, [switch]$Preview, [switch]$Picker, [string]$Theme = "", [string]$Save = "")
 
-$Version = "6.24.0"
+$Version = "6.25.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -2264,7 +2264,7 @@ while (-not $script:quit) {
 
   # Silent too long: say so once (the meter should move when you talk).
   if ($script:ears -and ((Get-Date) - $since).TotalSeconds -ge 20) {
-    if ($script:windowLoudest -lt 3 -and -not $quietWarned -and $script:micName) { Say ("No sound at all from " + $script:micName + " for 20 seconds: check its mute button and its input volume (Settings > System > Sound > Input).") Yellow; $quietWarned = $true }
+    if ($script:windowLoudest -lt 3 -and -not $quietWarned -and $script:micName) { Say ("No sound at all from " + $script:micName + " for 20 seconds: check its mute button and its input volume (Settings > System > Sound > Input).") DarkYellow; $quietWarned = $true }
     if ($script:windowLoudest -ge 3) { $quietWarned = $false }
     $script:windowLoudest = 0; $since = Get-Date
   }
