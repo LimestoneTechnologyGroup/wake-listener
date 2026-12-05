@@ -24,7 +24,7 @@
 
 param([switch]$Test, [switch]$Preview, [switch]$Picker, [string]$Theme = "", [string]$Save = "")
 
-$Version = "6.23.1"
+$Version = "6.24.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -458,10 +458,20 @@ function Get-LiveView($live, [bool]$busy) {
 # The meeting window's title: "On a call · Assistant · <title> · Meeting" while in it, "Left the meeting · Assistant · …" once Leave is pressed.
 function Test-InMeetingTitle([string]$t) { return ($t -like "*· Meeting") -and -not (Test-LeftMeetingTitle $t) }
 function Test-LeftMeetingTitle([string]$t) { return $t -like "Left the meeting · Assistant ·*" }
-# A meeting-space PC's window is full screen and on top, unless someone chose Exit full screen in it ("… · Windowed · Meeting").
+# A meeting-room PC's window is maximized and on top, unless someone chose Smaller window in it ("… · Windowed · Meeting").
 function Test-WindowedTitle([string]$t) { return $t -like "*· Windowed · Meeting" }
 # The window covers its whole screen exactly (browser full screen: no title bar, no taskbar). Both "x,y,width,height".
 function Test-FillsScreen([string]$window, [string]$screen) { return [bool]$window -and $window -eq $screen }
+# What a meeting-room PC's window needs next (6.24.0, Zack: "maximize but not full screen"): out of the browser's full screen
+# first (F11, as 6.23 and earlier put it there), then maximized, keeping its title bar and the taskbar. Smaller window in the
+# meeting ("· Windowed") restores it once. Three tries a window at most, so it never fights someone.
+function Get-RoomWindowStep([bool]$full, [bool]$maximized, [bool]$windowed, [bool]$restored, [int]$tries) {
+  if ($windowed) { if ($full) { return "leave-full" } elseif ($maximized -and -not $restored) { return "restore" } else { return "none" } }
+  if ($tries -ge 3) { return "none" }
+  if ($full) { return "leave-full" }
+  if (-not $maximized) { return "maximize" }
+  return "none"
+}
 function Test-VideoShown([bool]$ringing, [bool]$inMeeting) {
   return (-not $ringing) -and (-not $inMeeting)
 }
@@ -638,7 +648,9 @@ if ($Test) {
   $cases += ,@("leave: left closes the window", [string](Test-LeftMeetingTitle "Left the meeting · Assistant · TRAMS meeting · Meeting"), "True")
   $cases += ,@("leave: Smokey's own window stays", [string](Test-LeftMeetingTitle "Assistant · Ask"), "False")
   $spaceCall = [pscustomobject]@{ id = "sp-1a2b3c4d"; name = "General"; url = "$site/meet/abc-defg-hij?app=1&room=conf-room-1a2b3c&auto=1" }
-  $cases += ,@("space: full screen unless Exit full screen", "$(Test-WindowedTitle 'On a call · Assistant · General · Meeting') $(Test-WindowedTitle 'On a call · Assistant · General · Windowed · Meeting')", "False True")
+  $cases += ,@("room: maximized unless Smaller window", "$(Test-WindowedTitle 'On a call · Assistant · General · Meeting') $(Test-WindowedTitle 'On a call · Assistant · General · Windowed · Meeting')", "False True")
+  $cases += ,@("room: out of full screen, then maximized, not fighting after 3 tries", "$(Get-RoomWindowStep $true $true $false $false 0) $(Get-RoomWindowStep $false $false $false $false 1) $(Get-RoomWindowStep $false $true $false $false 1) $(Get-RoomWindowStep $false $false $false $false 3)", "leave-full maximize none none")
+  $cases += ,@("room: Smaller window restores it once and leaves full screen", "$(Get-RoomWindowStep $false $true $true $false 0) $(Get-RoomWindowStep $false $true $true $true 0) $(Get-RoomWindowStep $true $false $true $false 0) $(Get-RoomWindowStep $false $false $true $true 0)", "restore none leave-full none")
   $cases += ,@("space: full screen covers the screen exactly", "$(Test-FillsScreen '0,0,1920,1080' '0,0,1920,1080') $(Test-FillsScreen '-8,-8,1936,1048' '0,0,1920,1080') $(Test-FillsScreen '' '')", "True False False")
   $cases += ,@("space: never rings or answers", "$(Test-TakesCalls 'sp-1a2b3c4d') $(Get-AutoAnswer)", "False False")
   $cases += ,@("space: Not a meeting room takes calls again", [string](Test-TakesCalls ''), "True")
@@ -900,6 +912,7 @@ namespace WakeListenerWindows {
     public static bool Close(IntPtr w) { return w != IntPtr.Zero && IsWindow(w) && PostMessage(w, 0x0010, IntPtr.Zero, IntPtr.Zero); }
     public static bool Reveal(IntPtr w) { if (w == IntPtr.Zero) return false; ShowWindow(w, IsIconic(w) ? 9 : 5); return SetForegroundWindow(w); }
     public static void Maximize(IntPtr w) { if (w != IntPtr.Zero) ShowWindow(w, 3); }
+    public static void Restore(IntPtr w) { if (w != IntPtr.Zero) ShowWindow(w, 9); }
     [DllImport("user32.dll")] static extern void keybd_event(byte key, byte scan, uint flags, UIntPtr extra);
     /// <summary>Brings the window to the front and presses F11 in it: the browser's own full screen (in or out).</summary>
     public static bool FullScreenKey(IntPtr w) {
@@ -1436,35 +1449,34 @@ function Open-Meeting([string]$u, [bool]$auto = $false, [bool]$space = $false) {
   if ($env:WAKE_LISTENER_FAKE_MIC) { Write-Host "(test run: the meeting would open now)"; return }
   $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
   $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-  # A meeting space's window opens full screen; the listener keeps it so (Update-SpaceWindow), as Edge may ignore the flag when it's already running.
-  $size = if ($space) { "--start-fullscreen" } else { "--window-size=1200,800" }
+  # A meeting room's window opens maximized (not full screen); the listener keeps it so (Update-SpaceWindow), as Edge may ignore the
+  # flag when it's already running.
+  $size = if ($space) { "--start-maximized" } else { "--window-size=1200,800" }
   if ($Browser -eq "edge-app" -and $edge) { Start-Process $edge @("--app=$u", $size) }
   elseif ($Browser -eq "chrome-app" -and $chrome) { Start-Process $chrome @("--app=$u", $size) }
   else { Start-Process $u }
 }
-# A meeting-space PC's meeting window: maximized, full screen (F11 if the flag didn't take, three tries a window at most, so it never
-# fights someone) and above other windows. Exit full screen in the meeting ("· Windowed" in its title) undoes both until Full screen.
-$script:spaceWin = [IntPtr]::Zero; $script:spaceTries = 0; $script:spaceNextTry = [datetime]::MinValue; $script:spaceWindowed = $false; $script:spaceOnTop = $false
+# A meeting-room PC's meeting window: maximized with its title bar and the taskbar showing, not full screen (6.24.0), and above
+# other windows. Smaller window in the meeting ("· Windowed" in its title) restores it and lets it go behind, until Fill the screen.
+$script:spaceWin = [IntPtr]::Zero; $script:spaceTries = 0; $script:spaceNextTry = [datetime]::MinValue; $script:spaceWindowed = $false; $script:spaceOnTop = $false; $script:spaceRestored = $false
 function Update-SpaceWindow([IntPtr]$w, [string]$title) {
   if ($w -eq [IntPtr]::Zero) { $script:spaceWin = [IntPtr]::Zero; return }
-  if ($w -ne $script:spaceWin) { $script:spaceWin = $w; $script:spaceTries = 0; $script:spaceNextTry = (Get-Date).AddSeconds(2); $script:spaceWindowed = $false; $script:spaceOnTop = $false }
+  if ($w -ne $script:spaceWin) { $script:spaceWin = $w; $script:spaceTries = 0; $script:spaceNextTry = (Get-Date).AddSeconds(2); $script:spaceWindowed = $false; $script:spaceOnTop = $false; $script:spaceRestored = $false }
   $screen = try { $b = [System.Windows.Forms.Screen]::FromHandle($w).Bounds; "$($b.X),$($b.Y),$($b.Width),$($b.Height)" } catch { "" }
   $full = Test-FillsScreen ([WakeListenerWindows.Browser]::Bounds($w)) $screen
-  if (Test-WindowedTitle $title) {
-    if (-not $script:spaceWindowed) {
-      $script:spaceWindowed = $true
-      [WakeListenerWindows.Browser]::OnTop($w, $false); $script:spaceOnTop = $false
-      if ($full) { [void][WakeListenerWindows.Browser]::FullScreenKey($w) }
-      Say "The meeting room's window left full screen." Gray
-    }
-    return
-  }
-  if ($script:spaceWindowed) { $script:spaceWindowed = $false; $script:spaceTries = 0; $script:spaceNextTry = Get-Date }
-  if (-not $script:spaceOnTop) { [WakeListenerWindows.Browser]::OnTop($w, $true); $script:spaceOnTop = $true }
-  if (-not $full -and $script:spaceTries -lt 3 -and (Get-Date) -ge $script:spaceNextTry) {
-    $script:spaceTries++; $script:spaceNextTry = (Get-Date).AddSeconds(3)
-    if (-not [WakeListenerWindows.Browser]::Maximized($w)) { [WakeListenerWindows.Browser]::Maximize($w) }
-    if ([WakeListenerWindows.Browser]::FullScreenKey($w)) { Say "The meeting room's window is going full screen." Gray }
+  $windowed = Test-WindowedTitle $title
+  if ($windowed -and -not $script:spaceWindowed) { $script:spaceWindowed = $true; $script:spaceRestored = $false; [WakeListenerWindows.Browser]::OnTop($w, $false); $script:spaceOnTop = $false }
+  if (-not $windowed -and $script:spaceWindowed) { $script:spaceWindowed = $false; $script:spaceTries = 0; $script:spaceNextTry = Get-Date }
+  if (-not $windowed -and -not $script:spaceOnTop) { [WakeListenerWindows.Browser]::OnTop($w, $true); $script:spaceOnTop = $true }
+  if ((Get-Date) -lt $script:spaceNextTry) { return }
+  $step = Get-RoomWindowStep $full ([WakeListenerWindows.Browser]::Maximized($w)) $windowed $script:spaceRestored $script:spaceTries
+  if ($step -eq "none") { return }
+  $script:spaceNextTry = (Get-Date).AddSeconds(3)
+  if (-not $windowed) { $script:spaceTries++ }
+  switch ($step) {
+    "leave-full" { if ([WakeListenerWindows.Browser]::FullScreenKey($w)) { Say "The meeting room's window is leaving full screen." Gray } }
+    "maximize" { [WakeListenerWindows.Browser]::Maximize($w); Say "The meeting room's window is maximized." Gray }
+    "restore" { [WakeListenerWindows.Browser]::Restore($w); $script:spaceRestored = $true; Say "The meeting room's window is smaller now." Gray }
   }
 }
 function Get-GlanceLine {
@@ -2117,7 +2129,7 @@ while (-not $script:quit) {
     $openTitle = [WakeListenerWindows.Browser]::TitleOf([WakeListenerWindows.Browser]::Find($AssistantTitle))
     $script:onCall = $open -and ($openTitle -like "On a call*")
     $script:inMeeting = $open -and (Test-InMeetingTitle $openTitle)
-    # A meeting-space PC's meeting is its space: full screen and on top (it only joins its space; it takes no calls).
+    # A meeting-room PC's meeting is its room: maximized and on top (it only joins its room; it takes no calls).
     if ($script:inMeeting -and (Get-MeetingSpace)) {
       $mw = [WakeListenerWindows.Browser]::Find(" · Meeting")
       try { Update-SpaceWindow $mw ([WakeListenerWindows.Browser]::TitleOf($mw)) } catch { }
