@@ -24,7 +24,7 @@
 
 param([switch]$Test, [switch]$Preview, [switch]$Picker, [string]$Theme = "", [string]$Save = "")
 
-$Version = "6.25.0"
+$Version = "6.26.0"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -458,6 +458,15 @@ function Get-LiveView($live, [bool]$busy) {
 # The meeting window's title: "On a call · Assistant · <title> · Meeting" while in it, "Left the meeting · Assistant · …" once Leave is pressed.
 function Test-InMeetingTitle([string]$t) { return ($t -like "*· Meeting") -and -not (Test-LeftMeetingTitle $t) }
 function Test-LeftMeetingTitle([string]$t) { return $t -like "Left the meeting · Assistant ·*" }
+# "Hey Smokey" is off while a Smokey Meet meeting is going on on this PC (Zack, 6.26.0), in any browser window, not
+# only the one the listener opened: so people in the meeting saying "hey Smokey" don't open him on this PC. In the call
+# the page's title is "On a call · [Assistant · ]<title>[ · Windowed] · Meeting"; in the lobby (not joined yet) or once
+# left it isn't "On a call", so listening carries on there and comes back on its own when the meeting ends. An ordinary
+# browser window adds its own words after the page's title (" - Microsoft Edge", " and 2 more pages - Profile 1 - ...").
+function Test-MeetingPause([string[]]$titles) {
+  foreach ($t in @($titles)) { if (($t -match '^On a call · .+ · Meeting(?:$| and \d+ more pages?| - | — )') -and -not (Test-LeftMeetingTitle $t)) { return $true } }
+  return $false
+}
 # A meeting-room PC's window is maximized and on top, unless someone chose Smaller window in it ("… · Windowed · Meeting").
 function Test-WindowedTitle([string]$t) { return $t -like "*· Windowed · Meeting" }
 # The window covers its whole screen exactly (browser full screen: no title bar, no taskbar). Both "x,y,width,height".
@@ -643,6 +652,17 @@ if ($Test) {
   $cases += ,@("live: no strip while in a meeting or ringing", (Get-LiveView $onNow $true).Notice, "")
   $none = Get-LiveView $null $false
   $cases += ,@("live: nothing on", ("[" + $none.Notice + "]" + @($none.Lines).Count + (Get-LiveView @() $false).Kind), "[]0")
+  $cases += ,@("off during meeting: the listener's own meeting window", [string](Test-MeetingPause @("On a call · Assistant · TRAMS meeting · Meeting")), "True")
+  $cases += ,@("off during meeting: joined in an ordinary browser window", [string](Test-MeetingPause @("Inbox - Outlook", "On a call · Call with Zack and Peyton · Meeting")), "True")
+  $cases += ,@("off during meeting: a room PC's smaller window", [string](Test-MeetingPause @("On a call · Assistant · Projector · Windowed · Meeting")), "True")
+  $cases += ,@("off during meeting: Edge adds its name", [string](Test-MeetingPause @("On a call · Call with Zack and Peyton · Meeting - Microsoft​ Edge")), "True")
+  $cases += ,@("off during meeting: a window with more tabs", [string](Test-MeetingPause @("On a call · Knox Budget meeting · Meeting and 2 more pages - Work - Microsoft​ Edge")), "True")
+  $cases += ,@("off during meeting: Chrome", [string](Test-MeetingPause @("On a call · Standup · Meeting - Google Chrome")), "True")
+  $cases += ,@("off during meeting: a page merely named Meeting notes", [string](Test-MeetingPause @("On a call · Assistant · Meeting notes - Microsoft Edge")), "False")
+  $cases += ,@("off during meeting: still in the lobby, keeps listening", [string](Test-MeetingPause @("Assistant · TRAMS meeting · Meeting")), "False")
+  $cases += ,@("off during meeting: left, listening again", [string](Test-MeetingPause @("Left the meeting · TRAMS meeting · Meeting")), "False")
+  $cases += ,@("off during meeting: no meeting, keeps listening", [string](Test-MeetingPause @("On a call · Assistant · Smokey", "Meeting notes - Word")), "False")
+  $cases += ,@("off during meeting: nothing open", [string](Test-MeetingPause @()), "False")
   $cases += ,@("leave: in a meeting", [string](Test-InMeetingTitle "On a call · Assistant · TRAMS meeting · Meeting"), "True")
   $cases += ,@("leave: left, not in a meeting", [string](Test-InMeetingTitle "Left the meeting · Assistant · TRAMS meeting · Meeting"), "False")
   $cases += ,@("leave: left closes the window", [string](Test-LeftMeetingTitle "Left the meeting · Assistant · TRAMS meeting · Meeting"), "True")
@@ -923,6 +943,24 @@ namespace WakeListenerWindows {
       System.Threading.Thread.Sleep(150);
       keybd_event(0x7A, 0, 0, UIntPtr.Zero); keybd_event(0x7A, 0, 2, UIntPtr.Zero);
       return true;
+    }
+    /// <summary>The titles of every shown browser window (Edge, Chrome, Firefox, Brave) containing titlePart.</summary>
+    public static string[] TitlesWith(string titlePart) {
+      var hits = new System.Collections.Generic.List<string>();
+      EnumWindows((w, p) => {
+        if (!IsWindowVisible(w)) return true;
+        var text = new StringBuilder(512);
+        GetWindowText(w, text, text.Capacity);
+        var t = text.ToString();
+        if (t.IndexOf(titlePart, StringComparison.OrdinalIgnoreCase) < 0) return true;
+        uint pid; GetWindowThreadProcessId(w, out pid);
+        try {
+          var name = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+          if (name == "msedge" || name == "chrome" || name == "firefox" || name == "brave") hits.Add(t);
+        } catch { }
+        return true;
+      }, IntPtr.Zero);
+      return hits.ToArray();
     }
     public static bool HasWindow(string titlePart) {
       bool found = false;
@@ -1530,6 +1568,7 @@ function Update-Pill {
     elseif ($script:assistantOpen -and $script:inMeeting) { "meeting", "In a meeting" }
     elseif ($script:assistantOpen -and $script:onCall) { "open", "On a call" }
     elseif ($script:assistantOpen) { "connecting", "Connecting" }
+    elseif ($script:meetingPause) { "paused", "Off during meeting" }
     elseif ($script:paused) { "paused", "Paused" }
     elseif (-not $script:micFound) { "problem", "No microphone" }   # Windows has no default recording device
     elseif ($script:lastStartError -and -not $script:micName) { "problem", "Engine stopped" }   # a mic, but listen.py failed
@@ -2090,6 +2129,7 @@ $lastLevelAt = Get-Date
 # headset switches modes in between).
 $handedOver = $false
 $nextWindowCheck = Get-Date
+$meetingHeld = $false; $script:meetingPause = $false
 
 while (-not $script:quit) {
   $script:setupNeeded = $needSetup; $script:assistantOpen = $handedOver
@@ -2139,6 +2179,20 @@ while (-not $script:quit) {
       $lw = [WakeListenerWindows.Browser]::Find($AssistantTitle)
       if ($lw -ne [IntPtr]::Zero) { [void][WakeListenerWindows.Browser]::Close($lw); Say "Left the meeting: its window closed." Gray }
     }
+    # A Smokey Meet meeting going on in any browser window here (not Smokey's own window, handled just below): not listening.
+    $held = (-not $open) -and (Test-MeetingPause ([WakeListenerWindows.Browser]::TitlesWith(" · Meeting")))
+    $script:meetingPause = $held
+    if ($held -and -not $meetingHeld) {
+      $meetingHeld = $true
+      Stop-Listening
+      Say "A Smokey Meet meeting is on on this PC: `"$PhraseShown`" is off until it ends." DarkGray
+      $script:lastHeard = "off during meeting"; Set-TrayText
+    } elseif (-not $held -and $meetingHeld) {
+      $meetingHeld = $false
+      Say "The meeting ended: listening for `"$PhraseShown`" again in a moment."
+      $script:lastHeard = (Get-Date -Format "HH:mm") + " meeting ended"; Set-TrayText
+      $restartAt = (Get-Date).AddSeconds(2)
+    }
     if ($open -and -not $handedOver) {
       $handedOver = $true
       Stop-Listening
@@ -2151,7 +2205,7 @@ while (-not $script:quit) {
       $restartAt = (Get-Date).AddSeconds(2)
     }
   }
-  if ($handedOver -or $needSetup) {
+  if ($handedOver -or $needSetup -or $meetingHeld) {
     [System.Windows.Forms.Application]::DoEvents(); Show-Meter; Start-Sleep -Milliseconds 100
     continue
   }
@@ -2237,6 +2291,7 @@ while (-not $script:quit) {
         if (((Get-Date) - $last).TotalSeconds -lt $GraceSecs) { Say "Heard `"$PhraseShown`": it's opening now, ignored." DarkGray }
         elseif (Test-AssistantOpen) { Say "Heard `"$PhraseShown`": the assistant is already open, ignored." DarkGray }
         elseif ($script:paused) { Say "Heard `"$PhraseShown`": paused, so not opening." DarkGray }
+        elseif ($script:meetingPause) { Say "Heard `"$PhraseShown`": a meeting is on here, so not opening." DarkGray }
         else {
           Say "Heard `"$PhraseShown`": opening the assistant." Cyan
           $script:lastHeard = (Get-Date -Format "HH:mm") + " opened"; Set-TrayText
