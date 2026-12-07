@@ -24,7 +24,7 @@
 
 param([switch]$Test, [switch]$Preview, [switch]$Picker, [string]$Theme = "", [string]$Save = "")
 
-$Version = "6.26.0"
+$Version = "6.26.1"
 
 # ---- Settings ---------------------------------------------------------------
 $Phrase        = "hey Smokey|hey Tyrone"   # what you'll say (two or three words work best); | between phrases for either
@@ -485,8 +485,12 @@ function Test-VideoShown([bool]$ringing, [bool]$inMeeting) {
   return (-not $ringing) -and (-not $inMeeting)
 }
 # Only an https meeting page on the app's own site opens.
+# The app moved from project-checkin.dev to project-hub.dev (5 Dec): this listener still polls the old address (its /api
+# paths are the ones the move leaves open), while the app now builds its links on the new one. Both are the same site, so
+# a meeting link on either opens; without this every room PC refused "That call's meeting link didn't look right".
+function Get-SiteKey([string]$u) { return ($u -replace '^https://project-checkin\.dev\.limestonetg\.com', 'https://project-hub.dev.limestonetg.com') }
 function Test-MeetingUrl([string]$u, [string]$site) {
-  return ($u -match '^https://[^\s/]+/meet/[a-z]{3}-[a-z]{4}-[a-z]{3}(\?\S*)?$') -and $u.StartsWith($site + "/")
+  return ($u -match '^https://[^\s/]+/meet/[a-z]{3}-[a-z]{4}-[a-z]{3}(\?\S*)?$') -and (Get-SiteKey $u).StartsWith((Get-SiteKey $site) + "/")
 }
 # The microphone the button muted: unmuted as soon as the call is over (never left muted after Smokey).
 function Get-MicStep([bool]$muted, [bool]$callOn) {
@@ -600,6 +604,7 @@ if ($Test) {
   $cases += ,@("ring: nothing ringing", [string](Get-NewRing @() @{}), "")
   $site = "https://project-checkin.dev.limestonetg.com"
   $cases += ,@("ring: the meeting opens", [string](Test-MeetingUrl $peyton.url $site), "True")
+  $cases += ,@("ring: the renamed site opens", [string](Test-MeetingUrl "https://project-hub.dev.limestonetg.com/meet/abc-defg-hij?app=1" $site), "True")
   $cases += ,@("ring: never another site", [string](Test-MeetingUrl "https://evil.example/meet/abc-defg-hij" $site), "False")
   $cases += ,@("ring: never another page", [string](Test-MeetingUrl "$site/settings" $site), "False")
   $cases += ,@("video: picked two to ring", ((Get-PickResult "call|peyton-hall,caleb-stone").ids -join ","), "peyton-hall,caleb-stone")
