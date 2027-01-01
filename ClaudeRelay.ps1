@@ -669,7 +669,13 @@ function Get-GitHub([string]$repo) {
   $savedPrompt = $env:GIT_TERMINAL_PROMPT; $savedGcm = $env:GCM_INTERACTIVE
   try {
     $env:GIT_TERMINAL_PROMPT = "0"; $env:GCM_INTERACTIVE = "never"
-    $lines = @(@("protocol=https", "host=github.com", "") | & git -C $repo credential fill 2>$null)
+    # Written as bytes: a PowerShell 5.1 pipe ends lines the Windows way, which git's credential reader doesn't take.
+    $i = New-Object Diagnostics.ProcessStartInfo "git", "-C `"$repo`" credential fill"
+    $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true
+    $p = [Diagnostics.Process]::Start($i)
+    $ask = [Text.Encoding]::ASCII.GetBytes("protocol=https`nhost=github.com`n`n")
+    $p.StandardInput.BaseStream.Write($ask, 0, $ask.Length); $p.StandardInput.BaseStream.Flush(); $p.StandardInput.Close()
+    $lines = @($p.StandardOutput.ReadToEnd() -split "\r?\n"); $p.WaitForExit()
   } finally { $env:GIT_TERMINAL_PROMPT = $savedPrompt; $env:GCM_INTERACTIVE = $savedGcm }
   $pw = @($lines | Where-Object { $_ -like "password=*" } | Select-Object -First 1)
   if (-not $pw.Count) { return $null }

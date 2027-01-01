@@ -48,7 +48,7 @@ $null = Git-Quiet -C $wt remote set-url origin "https://github.com/Owner/some-re
 $lf = "`n"
 [IO.File]::AppendAllText((Join-Path $wt ".git\config"), "[credential]$lf`thelper = $lf`thelper = `"!f() { cat >/dev/null; echo username=u; echo password=not-a-real-token; }; f`"$lf")
 $gh = Get-GitHub $wt
-Check "reads the repo and the sign-in from git" ($gh -and $gh.name -eq "Owner/some-repo" -and $gh.token -eq "not-a-real-token") ($gh | Out-String)
+Check "reads the repo and the sign-in from git" ($gh -and $gh.name -eq "Owner/some-repo" -and $gh.token -eq "not-a-real-token") "read: $(if ($gh) { $gh.name } else { 'nothing' }); git config: $(Git-Quiet -C $wt config --get-all credential.helper)"
 $null = Git-Quiet -C $wt remote set-url origin "https://example.invalid/x/y.git"
 Check "another host is refused" ($null -eq (Get-GitHub $wt))
 
