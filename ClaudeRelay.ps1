@@ -19,8 +19,9 @@
 #    signing in once: see -Doctor.
 #    Going live (3.3.0): when a subthread's checks pass in a project with
 #    go-live steps below ($GoLive), the relay itself (not Claude) merges its
-#    branch into main, runs the checks again on the merged code, pushes main
-#    and dev, and deploys, posting each step to your Smokey chat and Talk.
+#    branch into main, runs the checks again on the merged code, puts it on
+#    main (4.5: by a pull request that merges itself when its checks pass),
+#    and deploys, posting each step to your Smokey chat and Talk.
 # 3. While anything runs, every few seconds it sends what the Smokey thread and
 #    each subthread are doing, step by step (reading a file, editing one,
 #    running the tests), so Talk shows it live.
@@ -38,7 +39,7 @@
 param([switch]$Connect, [switch]$Doctor, [switch]$DryRun, [switch]$Once, [switch]$Install, [switch]$Uninstall, [switch]$Branches, [string]$Ship = "", [string]$Undo = "", [string]$Base = "https://project-checkin.dev.limestonetg.com")
 
 $ErrorActionPreference = "Stop"
-$Version = "4.4.1"
+$Version = "4.5.0"
 # CLAUDE_RELAY_HOME and CLAUDE_RELAY_CLAUDE are for testing: another folder for its files, another Claude Code.
 $Folder = if ($env:CLAUDE_RELAY_HOME) { $env:CLAUDE_RELAY_HOME } else { Join-Path $env:LOCALAPPDATA "ClaudeRelay" }
 $KeyFile = Join-Path $Folder "key.txt"
@@ -77,16 +78,20 @@ $CheckCommands = @("npm run test", "npm run typecheck", "npm run lint", "npm run
 $SubthreadTools = @($CheckCommands | ForEach-Object { "Bash($($_):*)"; "PowerShell($($_):*)" })
 $JobMinutes = 45
 # Going live (Zack, 2026-11-26: "push all the way to dev, if I can see it in the chat"). A subthread that committed
-# with its checks passing, in one of these projects, is merged into main, checked again, pushed to main and the
-# deploy branch, and deployed, by the relay itself: subthreads still can't push. Other projects stay on their branch.
+# with its checks passing, in one of these projects, is merged into main, checked again, put on main (by pull
+# request where the project has pull set, else pushed), and deployed, by the relay itself: subthreads still can't push. Other projects stay on their branch.
 # host/deploy/status are left out for a project that deploys on push. CLAUDE_RELAY_GOLIVE (a JSON file) is for testing.
+# pull (4.5): the project takes changes only by pull request. The relay pushes its own short-lived branch, opens a pull
+# request into main and has GitHub merge it once the check named here passes; nobody has to approve it. site is
+# what the deployed copy is called in messages.
 $GoLive = @{
   # officepet deploys itself when main is pushed (GitHub Actions: tests, build, deploy to 865Apps).
   "officepet" = @{ branch = "main"; checks = @("python -m unittest discover -s tests") }
-  "project-checkin" = @{ branch = "dev"; checks = @("npm run typecheck", "npm test"); host = "zack@162.35.15.207"; deploy = "sudo -n ltg-dev-deploy run project-checkin"; status = "sudo -n ltg-dev-deploy status project-checkin"; app = "project-checkin" }
+  "project-checkin" = @{ branch = "main"; pull = "Pull request checks"; site = "dev"; checks = @("npm run typecheck", "npm test"); host = "zack@162.35.15.207"; deploy = "sudo -n ltg-dev-deploy run project-checkin"; status = "sudo -n ltg-dev-deploy status project-checkin"; app = "project-checkin" }
 }
-if ($env:CLAUDE_RELAY_GOLIVE) { $GoLive = @{}; foreach ($p in (Get-Content $env:CLAUDE_RELAY_GOLIVE -Raw | ConvertFrom-Json).PSObject.Properties) { $GoLive[$p.Name.ToLower()] = @{ branch = $p.Value.branch; checks = @($p.Value.checks); host = $p.Value.host; deploy = $p.Value.deploy; status = $p.Value.status; app = $p.Value.app } } }
+if ($env:CLAUDE_RELAY_GOLIVE) { $GoLive = @{}; foreach ($p in (Get-Content $env:CLAUDE_RELAY_GOLIVE -Raw | ConvertFrom-Json).PSObject.Properties) { $GoLive[$p.Name.ToLower()] = @{ branch = $p.Value.branch; pull = $p.Value.pull; site = $p.Value.site; checks = @($p.Value.checks); host = $p.Value.host; deploy = $p.Value.deploy; status = $p.Value.status; app = $p.Value.app } } }
 $GoLiveMinutes = 20
+$PullMinutes = 30
 # Smokey building himself (4.0): a build waiting on an answer keeps its copy for this long, then is parked on its branch.
 $AskHours = 24
 $BuildFolder = "project-checkin"
@@ -610,7 +615,7 @@ function Check-Subs {
     $where = if ($s.branch) { if ($s.kept) { " Branch $($s.branch) in $($s.folder): $($s.commits) commit$(if ($s.commits -ne 1) { 's' }).$(if ($s.leftover) { ' The last one holds changes it didn''t commit itself, so its checks may not pass, and it won''t go live.' })" } else { " It changed no files." } } else { "" }
     if ($s.state -eq "done" -and $s.kept -and -not $s.leftover) {
       $g = $GoLive[([string]$s.folder).ToLower()]
-      if ($g) { Write-Json (Join-Path $dir "ship.json") ([pscustomobject]@{ state = "waiting"; steps = @(); detail = "Waiting to go live" }); $where += " Going live on $($g.branch) next: the relay merges it into main, runs the checks again, pushes and deploys." }
+      if ($g) { Write-Json (Join-Path $dir "ship.json") ([pscustomobject]@{ state = "waiting"; steps = @(); detail = "Waiting to go live" }); $where += " Going live on $(Site-Name $g) next: the relay merges it into main, runs the checks again, $(if ($g.pull) { 'opens a pull request that merges itself when its checks pass,' } else { 'pushes' }) and deploys." }
       else { $where += " $($s.folder) has no go-live steps set up, so it stays on its branch." }
     }
     $s | Add-Member -Force result ((Clip $r.text 2500) + $where)
@@ -649,6 +654,106 @@ function Ship-Step([string]$sid, [string]$state, [string]$text, [string]$commit 
   Log "Going live, ${sid}: $(Clip $text 300)"
 }
 
+# What the deployed copy is called ("dev"), and where a commit went ("main", or "main and dev").
+function Site-Name($g) { if ($g.site) { return [string]$g.site }; return [string]$g.branch }
+function Land-Words($g) { if ($g.branch -and $g.branch -ne "main") { return "main and $($g.branch)" }; return "main" }
+
+# ---- Pull requests (4.5) ----
+# The repo's owner/name and a token, both from git on this PC: the GitHub sign-in git already pushes with. The token
+# stays in memory: never logged, never written down. $null when git has no sign-in for github.com it can use unasked.
+function Get-GitHub([string]$repo) {
+  $ErrorActionPreference = "Continue"
+  $url = (& git -C $repo remote get-url origin 2>$null | Out-String).Trim()
+  $m = [regex]::Match($url, "github\.com[:/]+([^/]+/[^/]+?)(\.git)?/?$")
+  if (-not $m.Success) { return $null }
+  $savedPrompt = $env:GIT_TERMINAL_PROMPT; $savedGcm = $env:GCM_INTERACTIVE
+  try {
+    $env:GIT_TERMINAL_PROMPT = "0"; $env:GCM_INTERACTIVE = "never"
+    $lines = @(@("protocol=https", "host=github.com", "") | & git -C $repo credential fill 2>$null)
+  } finally { $env:GIT_TERMINAL_PROMPT = $savedPrompt; $env:GCM_INTERACTIVE = $savedGcm }
+  $pw = @($lines | Where-Object { $_ -like "password=*" } | Select-Object -First 1)
+  if (-not $pw.Count) { return $null }
+  return @{ name = $m.Groups[1].Value; token = ([string]$pw[0]).Substring(9).Trim() }
+}
+# One GitHub API call; throws when GitHub refuses it.
+function GitHub-Api($gh, [string]$method, [string]$path, $body = $null) {
+  [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+  $a = @{ Method = $method; Uri = "https://api.github.com/$path"; TimeoutSec = 30; ErrorAction = "Stop"; UseBasicParsing = $true
+    Headers = @{ "Authorization" = "Bearer $($gh.token)"; "Accept" = "application/vnd.github+json"; "User-Agent" = "ClaudeRelay" } }
+  if ($body) { $a.Body = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $body -Depth 6 -Compress)); $a.ContentType = "application/json; charset=utf-8" }
+  return Invoke-RestMethod @a
+}
+# Closes a pull request that won't land and removes its branch, so it can't merge later, after we said it didn't.
+# Returns "" when it's closed, else a sentence saying it's still open.
+function Close-Pull($gh, [int]$number, [string]$head) {
+  try { $null = GitHub-Api $gh "PATCH" "repos/$($gh.name)/pulls/$number" @{ state = "closed" } }
+  catch { return " The pull request couldn't be closed, so close it by hand or it may still merge." }
+  try { $null = GitHub-Api $gh "DELETE" "repos/$($gh.name)/git/refs/heads/$head" } catch { }
+  return ""
+}
+
+# Puts the worktree's commit on main (and the deploy branch), and returns the commit now on main. With $g.pull that's by a
+# pull request that GitHub merges once its checks pass; otherwise a push, as before. $say is called with (text, commit)
+# as it goes. Throws when it didn't land; $kept says what that means for the work.
+function Land-Commit([string]$sid, [string]$wt, $g, [string]$kind, [string]$title, [string]$kept, [scriptblock]$say) {
+  $ErrorActionPreference = "Continue"
+  $commit = (& git -C $wt rev-parse HEAD 2>$null | Out-String).Trim()
+  $h8 = $commit.Substring(0, 8)
+  if (-not $g.pull) {
+    $null = & $say "Pushing $h8 to $(Land-Words $g)" $commit
+    $refs = @("HEAD:refs/heads/main") + $(if ($g.branch -and $g.branch -ne "main") { @("HEAD:refs/heads/$($g.branch)") } else { @() })
+    $out = (& git -C $wt push -q origin @refs 2>&1 | Out-String)
+    if ($LASTEXITCODE) { throw "GitHub refused the push (someone may have pushed at the same moment), so nothing changed. $kept $(Clip $out 300)" }
+    return $commit
+  }
+
+  $gh = Get-GitHub $wt
+  if (-not $gh) { throw "Git on this PC has no GitHub sign-in the relay can use to open a pull request, so nothing was pushed. $kept" }
+  # Its own name each time, never smokey/..., which Check-Merged reads as a subthread's branch.
+  $head = "smokey-live/$kind-$sid-$h8"
+  $null = & $say "Opening a pull request for $h8" $commit
+  $out = (& git -C $wt push -q origin "HEAD:refs/heads/$head" 2>&1 | Out-String)
+  if ($LASTEXITCODE) { throw "GitHub refused the branch for the pull request, so nothing changed. $kept $(Clip $out 300)" }
+  try {
+    $pr = GitHub-Api $gh "POST" "repos/$($gh.name)/pulls" @{ title = (Clip $title 200); head = $head; base = "main"; body = "Opened by Smokey's relay. Its type check and tests passed on this PC on the merged code. It merges itself when ""$($g.pull)"" passes." }
+  } catch {
+    $why = Clip ([string]$_.Exception.Message) 200
+    $null = (& git -C $wt push -q origin --delete $head 2>&1 | Out-String)
+    throw "The pull request couldn't be opened, so nothing changed. $kept $why"
+  }
+  $n = [int]$pr.number; $link = [string]$pr.html_url
+
+  # GitHub merges it when the checks pass. When it won't take that (auto-merge is off for the repo), the relay merges it
+  # below, and only once the check passed. A merge commit, never a squash: Check-Merged finds work by its history.
+  $auto = $false
+  try {
+    $q = 'mutation($id: ID!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: MERGE }) { clientMutationId } }'
+    $a = GitHub-Api $gh "POST" "graphql" @{ query = $q; variables = @{ id = [string]$pr.node_id } }
+    $auto = -not $a.errors
+  } catch { }
+
+  $null = & $say "Waiting for the checks on pull request $n" $commit
+  $until = (Get-Date).AddMinutes($PullMinutes)
+  while ((Get-Date) -lt $until) {
+    Start-Sleep -Seconds 30
+    try {
+      $now = GitHub-Api $gh "GET" "repos/$($gh.name)/pulls/$n"
+      $runs = GitHub-Api $gh "GET" "repos/$($gh.name)/commits/$commit/check-runs?check_name=$([uri]::EscapeDataString([string]$g.pull))&filter=latest"
+    } catch { continue }
+    if ($now.merged) { return [string]$now.merge_commit_sha }
+    if ($now.state -eq "closed") { throw "Pull request $n was closed without being merged. $kept $link" }
+    if ($now.mergeable -eq $false) { $open = Close-Pull $gh $n $head; throw "It clashes with newer changes on main, so it wasn't merged. $kept$open $link" }
+    $run = @($runs.check_runs | Sort-Object { [string]$_.started_at } -Descending | Select-Object -First 1)
+    if (-not $run.Count -or $run[0].status -ne "completed") { continue }
+    if ($run[0].conclusion -ne "success") { $open = Close-Pull $gh $n $head; throw "The checks on GitHub failed, so it wasn't merged. $kept$open $link" }
+    if (-not $auto) {
+      # sha: GitHub refuses if the branch moved since the check passed. A refusal is tried again until the time is up.
+      try { $null = GitHub-Api $gh "PUT" "repos/$($gh.name)/pulls/$n/merge" @{ merge_method = "merge"; sha = $commit } } catch { }
+    }
+  }
+  throw "Pull request $n hadn't merged after $PullMinutes minutes. $(if ($auto) { 'It stays open and merges itself when its checks pass.' } else { 'It stays open: look at it on GitHub.' }) $link"
+}
+
 function Run-Ship([string]$sid) {
   $ErrorActionPreference = "Continue"
   $s = Read-Json (Ship-File $sid "sub.json")
@@ -682,23 +787,19 @@ function Run-Ship([string]$sid) {
       try { Use-ProjectTools $wt; $env:NO_COLOR = "1"; $env:FORCE_COLOR = "0"; $out = Run-Check $c; $code = $LASTEXITCODE } finally { $env:PATH = $savedPath; $env:VIRTUAL_ENV = $savedVenv; $env:NO_COLOR = $savedNoColor; $env:FORCE_COLOR = $savedForce; Pop-Location }
       if ($code) { throw "$c failed on the merged code, so nothing was pushed. It's still on $branch. What it said: $(Check-Failure $out)" }
     }
-    $commit = (& git -C $wt rev-parse HEAD 2>$null | Out-String).Trim()
+    $commit = Land-Commit $sid $wt $g "live" ([string]$s.title) "It's still on $branch." { param($tx, $c) Ship-Step $sid "going" $tx $c }
     $h8 = $commit.Substring(0, 8)
-    Ship-Step $sid "going" "Pushing $h8 to main and $($g.branch)" $commit
-    $refs = @("HEAD:refs/heads/main") + $(if ($g.branch -and $g.branch -ne "main") { @("HEAD:refs/heads/$($g.branch)") } else { @() })
-    $out = (& git -C $wt push -q origin @refs 2>&1 | Out-String)
-    if ($LASTEXITCODE) { throw "GitHub refused the push (someone may have pushed at the same moment), so it isn't live. It's still on $branch. $(Clip $out 300)" }
-    if (-not $g.host) { Ship-Step $sid "live" "Pushed $h8 to main and $($g.branch)." $commit; return }
-    Ship-Step $sid "going" "Deploying $h8 to $($g.branch)"
+    if (-not $g.host) { Ship-Step $sid "live" "$h8 is on $(Land-Words $g)." $commit; return }
+    Ship-Step $sid "going" "Deploying $h8 to $(Site-Name $g)" $commit
     $out = (& ssh -o BatchMode=yes -o ConnectTimeout=15 $g.host $g.deploy 2>&1 | Out-String)
-    if ($LASTEXITCODE) { throw "It's pushed to main and $($g.branch) ($h8), but the deploy couldn't start: $(Clip $out 300)" }
+    if ($LASTEXITCODE) { throw "It's on $(Land-Words $g) ($h8), but the deploy couldn't start: $(Clip $out 300)" }
     $until = (Get-Date).AddMinutes($GoLiveMinutes)
     while ((Get-Date) -lt $until) {
       $st = (& ssh -o BatchMode=yes -o ConnectTimeout=15 $g.host $g.status 2>&1 | Out-String)
-      if (@($st -split "`n" | Where-Object { $_ -match "^\s*$([regex]::Escape($g.app))\s" -and $_ -match "$h8 live" }).Count) { Ship-Step $sid "live" "Live on $($g.branch): $h8." $commit; return }
+      if (@($st -split "`n" | Where-Object { $_ -match "^\s*$([regex]::Escape($g.app))\s" -and $_ -match "$h8 live" }).Count) { Ship-Step $sid "live" "Live on $(Site-Name $g): $h8." $commit; return }
       Start-Sleep -Seconds 20
     }
-    Ship-Step $sid "failed" "Pushed $h8 to main and $($g.branch) and started the deploy, but it didn't show as live within $GoLiveMinutes minutes. Check ltg-dev-deploy status." $commit
+    Ship-Step $sid "failed" "$h8 is on $(Land-Words $g) and the deploy started, but it didn't show as live within $GoLiveMinutes minutes. Check ltg-dev-deploy status." $commit
   } catch {
     Ship-Step $sid "failed" ([string]$_.Exception.Message)
   } finally {
@@ -764,23 +865,20 @@ function Push-Live([string]$sid, [string]$wt, $g, [scriptblock]$step, [string]$d
     try { Use-ProjectTools $wt; $env:NO_COLOR = "1"; $env:FORCE_COLOR = "0"; $out = Run-Check $c; $code = $LASTEXITCODE } finally { $env:PATH = $savedPath; $env:VIRTUAL_ENV = $savedVenv; $env:NO_COLOR = $savedNoColor; $env:FORCE_COLOR = $savedForce; Pop-Location }
     if ($code) { throw "$c failed, so nothing was pushed. What it said: $(Check-Failure $out)" }
   }
-  $commit = (& git -C $wt rev-parse HEAD 2>$null | Out-String).Trim()
+  $title = (& git -C $wt log -1 --format=%s 2>$null | Out-String).Trim()
+  $commit = Land-Commit $sid $wt $g "undo" $title "Nothing was undone." { param($tx, $c) & $step "going" $tx $c }
   $h8 = $commit.Substring(0, 8)
-  & $step "going" "Pushing $h8 to main and $($g.branch)" $commit
-  $refs = @("HEAD:refs/heads/main") + $(if ($g.branch -and $g.branch -ne "main") { @("HEAD:refs/heads/$($g.branch)") } else { @() })
-  $out = (& git -C $wt push -q origin @refs 2>&1 | Out-String)
-  if ($LASTEXITCODE) { throw "GitHub refused the push (someone may have pushed at the same moment), so nothing changed. $(Clip $out 300)" }
-  if (-not $g.host) { & $step "live" "$doneWord`: pushed $h8 to main and $($g.branch)." $commit; return }
-  & $step "going" "Deploying $h8 to $($g.branch)" $commit
+  if (-not $g.host) { & $step "live" "$doneWord`: $h8 is on $(Land-Words $g)." $commit; return }
+  & $step "going" "Deploying $h8 to $(Site-Name $g)" $commit
   $out = (& ssh -o BatchMode=yes -o ConnectTimeout=15 $g.host $g.deploy 2>&1 | Out-String)
-  if ($LASTEXITCODE) { throw "It's pushed to main and $($g.branch) ($h8), but the deploy couldn't start: $(Clip $out 300)" }
+  if ($LASTEXITCODE) { throw "It's on $(Land-Words $g) ($h8), but the deploy couldn't start: $(Clip $out 300)" }
   $until = (Get-Date).AddMinutes($GoLiveMinutes)
   while ((Get-Date) -lt $until) {
     $st = (& ssh -o BatchMode=yes -o ConnectTimeout=15 $g.host $g.status 2>&1 | Out-String)
-    if (@($st -split "`n" | Where-Object { $_ -match "^\s*$([regex]::Escape($g.app))\s" -and $_ -match "$h8 live" }).Count) { & $step "live" "$doneWord on $($g.branch): $h8." $commit; return }
+    if (@($st -split "`n" | Where-Object { $_ -match "^\s*$([regex]::Escape($g.app))\s" -and $_ -match "$h8 live" }).Count) { & $step "live" "$doneWord on $(Site-Name $g): $h8." $commit; return }
     Start-Sleep -Seconds 20
   }
-  throw "Pushed $h8 to main and $($g.branch) and started the deploy, but it didn't show as live within $GoLiveMinutes minutes. Check ltg-dev-deploy status."
+  throw "$h8 is on $(Land-Words $g) and the deploy started, but it didn't show as live within $GoLiveMinutes minutes. Check ltg-dev-deploy status."
 }
 
 # An undo whose hidden process died (the PC restarted) is marked failed, so it can be asked for again.
