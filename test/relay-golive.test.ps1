@@ -44,8 +44,9 @@ function Tip([string]$b) { return (Git-Quiet -C $bare rev-parse $b) }
 # ---- The GitHub sign-in git has, read before it's replaced below ----
 New-Repo
 $null = Git-Quiet -C $wt remote set-url origin "https://github.com/Owner/some-repo.git"
-$null = Git-Quiet -C $wt config --replace-all credential.helper ""
-$null = Git-Quiet -C $wt config --add credential.helper "!f() { cat >/dev/null; echo username=u; echo password=not-a-real-token; }; f"
+# Written to the file: PowerShell 5.1 drops the empty value and the quotes on a command line. The empty one clears the PC's own helpers.
+$lf = "`n"
+[IO.File]::AppendAllText((Join-Path $wt ".git\config"), "[credential]$lf`thelper = $lf`thelper = `"!f() { cat >/dev/null; echo username=u; echo password=not-a-real-token; }; f`"$lf")
 $gh = Get-GitHub $wt
 Check "reads the repo and the sign-in from git" ($gh -and $gh.name -eq "Owner/some-repo" -and $gh.token -eq "not-a-real-token") ($gh | Out-String)
 $null = Git-Quiet -C $wt remote set-url origin "https://example.invalid/x/y.git"
