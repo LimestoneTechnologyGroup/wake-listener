@@ -669,14 +669,11 @@ function Get-GitHub([string]$repo) {
   $savedPrompt = $env:GIT_TERMINAL_PROMPT; $savedGcm = $env:GCM_INTERACTIVE
   try {
     $env:GIT_TERMINAL_PROMPT = "0"; $env:GCM_INTERACTIVE = "never"
-    # Written as bytes: a PowerShell 5.1 pipe ends lines the Windows way, which git's credential reader doesn't take.
-    $i = New-Object Diagnostics.ProcessStartInfo "git", "-C `"$repo`" credential fill"
-    $i.UseShellExecute = $false; $i.CreateNoWindow = $true; $i.RedirectStandardInput = $true; $i.RedirectStandardOutput = $true
-    $p = [Diagnostics.Process]::Start($i)
-    $ask = [Text.Encoding]::ASCII.GetBytes("protocol=https`nhost=github.com`n`n")
-    $p.StandardInput.BaseStream.Write($ask, 0, $ask.Length); $p.StandardInput.BaseStream.Flush(); $p.StandardInput.Close()
-    $lines = @($p.StandardOutput.ReadToEnd() -split "\r?\n"); $p.WaitForExit()
-  } finally { $env:GIT_TERMINAL_PROMPT = $savedPrompt; $env:GCM_INTERACTIVE = $savedGcm }
+    # Asked from a file (it holds no secret): PowerShell 5.1 puts a byte-order mark in front of what it pipes, which git refuses.
+    $ask = [IO.Path]::GetTempFileName()
+    [IO.File]::WriteAllText($ask, "protocol=https`nhost=github.com`n`n", (New-Object Text.ASCIIEncoding))
+    $lines = @(& cmd.exe /c "git -C `"$repo`" credential fill < `"$ask`"" 2>$null)
+  } finally { $env:GIT_TERMINAL_PROMPT = $savedPrompt; $env:GCM_INTERACTIVE = $savedGcm; if ($ask) { Remove-Item -LiteralPath $ask -Force -ErrorAction SilentlyContinue } }
   $pw = @($lines | Where-Object { $_ -like "password=*" } | Select-Object -First 1)
   if (-not $pw.Count) { return $null }
   return @{ name = $m.Groups[1].Value; token = ([string]$pw[0]).Substring(9).Trim() }
