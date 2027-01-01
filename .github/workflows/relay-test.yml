@@ -1,0 +1,22 @@
+name: Relay test
+# Runs only when the relay or its test changes: a Windows minute counts double.
+on:
+  pull_request:
+    paths: [ClaudeRelay.ps1, test/**, .github/workflows/relay-test.yml]
+permissions:
+  contents: read
+concurrency:
+  group: relay-test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  relay:
+    name: Relay goes live by pull request
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      # Windows PowerShell 5.1, the one the relay runs in.
+      - run: powershell -NoProfile -ExecutionPolicy Bypass -File test\relay-golive.test.ps1
+        shell: cmd
